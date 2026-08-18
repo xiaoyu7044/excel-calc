@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SESAM 报告解析器</title>
+<style>
+:root{
+  --bg:#0d1117;--bg2:#161b22;--bg3:#1c2128;--bg4:#21262d;
+  --card:rgba(22,27,34,.85);--border:#30363d;--border2:#484f58;
+  --text:#e6edf3;--text2:#8b949e;--text3:#607b96;
+  --accent:#58a6ff;--accent2:#3b8ee0;--green:#3fb950;--yellow:#d29922;--red:#f85149;
+  --radius:6px;--font:Consolas,"Microsoft YaHei",monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+#app{height:100%}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13px;line-height:1.4}
+.app-wrap{display:grid;grid-template-columns:360px 1fr;grid-template-rows:minmax(0,1fr);gap:10px;padding:10px;height:100%}
+.card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);padding:10px}
+.card h3{font-size:14px;margin-bottom:8px;color:var(--accent)}
+.card h3 .badge{font-size:10px;background:var(--accent);color:#fff;padding:1px 6px;border-radius:3px;margin-left:6px;vertical-align:middle}
+/* 左列 */
+.left-col{display:flex;flex-direction:column;gap:10px;min-height:0;overflow-y:auto}
+/* 上传区 */
+.upload-zone{border:2px dashed var(--border2);border-radius:8px;padding:22px;text-align:center;cursor:pointer;transition:border-color .2s}
+.upload-zone:hover,.upload-zone.drag{border-color:var(--accent);background:rgba(88,166,255,.05)}
+.upload-zone .big{font-size:15px;color:var(--text2);margin-bottom:6px}
+.upload-zone .sub{font-size:11px;color:var(--text3)}
+.file-info{margin-top:8px;font-size:12px;color:var(--green)}
+/* Tab */
+.tab-bar{display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap}
+.tab-btn{background:var(--bg3);border:1px solid var(--border);color:var(--text2);border-radius:5px;padding:5px 14px;font-size:12px;cursor:pointer;font-family:var(--font);transition:all .15s}
+.tab-btn:hover{color:var(--text);border-color:var(--accent2)}
+.tab-btn.active{background:var(--accent);border-color:var(--accent);color:#fff}
+/* 结果区 */
+.result-area{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px}
+/* 右列 */
+.right-col{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.table-wrap{flex:1;min-height:0;overflow:auto;border:1px solid var(--border);border-radius:4px}
+table{width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap}
+th{background:var(--bg3);color:var(--text2);padding:5px 8px;border:1px solid var(--border);position:sticky;top:0;z-index:1;font-weight:600;text-align:center}
+td{padding:4px 8px;border:1px solid var(--border);text-align:center}
+td:first-child{text-align:left}
+tr:nth-child(even){background:var(--bg2)}
+tr:hover{background:rgba(88,166,255,.08)}
+.num{color:var(--accent)}
+.lc-col{color:var(--yellow);font-weight:600}
+.empty-hint{color:var(--text3);font-size:12px;text-align:center;padding:40px 10px}
+/* 工况名称横向列表 */
+.lc-list-bar{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-bottom:1px solid var(--border);background:var(--bg2)}
+.lc-list-label{font-size:12px;color:var(--accent);font-weight:600}
+.lc-list-box{display:flex;flex-wrap:wrap;gap:5px;cursor:pointer;border:1px dashed var(--border2);border-radius:4px;padding:7px 8px;transition:border-color .2s}
+.lc-list-box:hover{border-color:var(--accent);background:rgba(88,166,255,.05)}
+.lc-item{background:var(--bg3);border:1px solid var(--border);border-radius:3px;padding:2px 7px;font-size:11px;color:var(--yellow);white-space:nowrap}
+.lc-copy-btn{align-self:flex-start;font-size:11px;padding:4px 10px}
+.lc-list-hint{font-size:10px;color:var(--text3)}
+/* 帮助面板（左列内，图片上/文字下） */
+.help-panel{flex-shrink:0}
+.help-toggle{background:var(--bg3);border:1px solid var(--border);color:var(--text2);border-radius:4px;padding:4px 12px;font-size:11px;cursor:pointer;font-family:var(--font)}
+.help-toggle:hover{color:var(--text);border-color:var(--accent2)}
+.help-body{margin-top:6px;background:var(--bg2);border:1px solid var(--border);border-radius:4px;padding:10px;display:flex;flex-direction:column;gap:8px}
+.help-img-col{display:flex;flex-direction:column;gap:4px;align-items:center}
+.help-img{max-width:100%;border-radius:4px;border:1px solid var(--border);cursor:zoom-in;background:#fff}
+.help-img:hover{border-color:var(--accent)}
+.help-img-hint{font-size:10px;color:var(--text3)}
+.help-steps{display:flex;flex-direction:column;gap:7px}
+.help-step{font-size:12px;color:var(--text2);line-height:1.5}
+.help-step b{color:var(--accent)}
+/* 分组行 */
+.group-row td{background:var(--bg3);color:var(--text2);text-align:left;padding:6px 8px;font-weight:600;border-top:2px solid var(--border2)}
+.group-lc{color:var(--yellow)}
+.group-count{font-size:10px;color:var(--text3);margin-left:8px;font-weight:400}
+.total-row td{background:rgba(88,166,255,.08);font-weight:700;color:var(--text);border-top:1px dashed var(--accent2)}
+.total-row .total-val{color:var(--accent);font-weight:700}
+/* 按钮 */
+.btn{background:var(--accent);color:#fff;border:none;border-radius:4px;padding:6px 14px;font-size:12px;cursor:pointer;font-family:var(--font);transition:opacity .15s}
+.btn:hover{opacity:.85}
+.btn.secondary{background:var(--bg3);color:var(--text);border:1px solid var(--border2)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.status{font-size:11px;color:var(--text2);min-height:16px}
+.disclaimer{margin-top:auto;padding:8px 10px;background:rgba(210,153,34,.08);border-left:3px solid var(--yellow);border-radius:4px;font-size:11px;color:var(--text2)}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="app-wrap">
+    <!-- 左列：上传 + 帮助 -->
+    <div class="left-col">
+      <div class="card">
+        <h3>SESAM Modeller 报告解析 <span class="badge">v1.1</span></h3>
+        <div class="upload-zone" :class="{drag: dragging}" @click="pickFile" @dragover.prevent="dragging=true" @dragleave="dragging=false" @drop.prevent="onDrop">
+          <div class="big">📄 点击选择或拖入 SESAM HTML 报告文件</div>
+          <div class="sub">支持 SESAM Modeller 导出的 .htm / .html 报告（含 Load Cases 结构）</div>
+        </div>
+        <div class="file-info" v-if="fileName">📁 {{ fileName }} · {{ fileSize }}</div>
+        <div class="status" v-if="status">{{ status }}</div>
+        <input type="file" ref="fileInput" accept=".htm,.html" style="display:none" @change="onFile">
+      </div>
+
+      <div class="help-panel">
+        <button class="help-toggle" @click="toggleHelp">{{ showHelp ? '📖 收起帮助' : '📖 使用帮助' }}</button>
+        <div class="help-body" v-show="showHelp">
+          <div class="help-img-col">
+            <img src="./assets/help-guide.png" alt="SESAM 报告导出操作示意图" class="help-img" @click="openDia('./assets/help-guide.png','SESAM 报告导出操作示意图')">
+            <div class="help-img-hint">🔍 点击图片放大</div>
+          </div>
+          <div class="help-steps">
+            <div class="help-step"><b>1. 导出报告</b>：SESAM Modeller → 浏览器/报告视图 → Save Report</div>
+            <div class="help-step"><b>2. 上传文件</b>：拖入上方或点击选择 .htm/.html</div>
+            <div class="help-step"><b>3. 自动识别类型</b>：按报告结构区分并提取对应信息</div>
+            <div class="help-step"><b>4. 复制/导出</b>：📋 复制当前表 → Excel 粘贴；📥 导出全部 Excel</div>
+            <div class="help-step" style="margin-top:4px;border-top:1px dashed var(--border);padding-top:6px"><b>支持 4 种报告格式</b>：</div>
+            <div class="help-step">📋 <b>纯工况</b>（Load Cases）：工况总览 / 载荷汇总 / 载荷明细（分组+合计）+ 📌 工况名列表</div>
+            <div class="help-step">🗂 <b>分析树</b>（Analysis1）：工况总览（含载荷组合）</div>
+            <div class="help-step">🧱 <b>模型属性</b>（Properties）：Sections / Materials / Thicknesses 等 23 个属性表</div>
+            <div class="help-step">🔩 <b>模型集</b>（Sets）：集列表 + 梁明细（截面/材料/长度/坐标）</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="disclaimer">
+        ⚠️ 使用须知：本工具来源于 <a href="https://mc.mcgg.cc" target="_blank" style="color:var(--accent)">mc.mcgg.cc</a>（个人业余制作，完全免费）。仅供在校学习、个人练习，<strong>严禁用于实际工程设计</strong>。数据解析基于报告 HTML 结构，不同版本 SESAM 输出可能有差异，请核对关键数值。
+      </div>
+    </div>
+
+    <!-- 右列：结果区 -->
+    <div class="right-col">
+    <div class="result-area" v-if="parsed">
+      <!-- ★ Properties 类型：属性表视图 -->
+      <template v-if="fileType === 'properties'">
+        <div class="tab-bar">
+          <button v-for="(pt, i) in propTables" :key="'pt'+i" class="tab-btn" :class="{active: propTab === i}" @click="propTab = i">
+            {{ pt.name }} ({{ pt.rows.length }})
+          </button>
+          <span style="flex:1"></span>
+          <button class="btn" @click="copyPropTable">📋 复制当前表</button>
+          <button class="btn secondary" @click="exportPropExcel">📥 导出全部 Excel</button>
+        </div>
+        <div class="table-wrap">
+          <table v-if="propTables.length && propTables[propTab]">
+            <thead><tr><th>#</th><th v-for="(h, hi) in propTables[propTab].headers" :key="'h'+hi" v-if="hi !== 1 || propTables[propTab].headers[hi] !== propTables[propTab].headers[0]">{{ h }}</th></tr></thead>
+            <tbody>
+              <tr v-for="(r, ri) in propTables[propTab].rows" :key="'r'+ri">
+                <td>{{ ri+1 }}</td>
+                <td v-for="(c, ci) in r" :key="'c'+ci" :class="ci > 1 ? 'num' : ''">{{ c }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="empty-hint" v-else>未识别到属性数据</div>
+        </div>
+      </template>
+
+      <!-- ★ Sets 类型：集列表 + 梁明细 -->
+      <template v-else-if="fileType === 'sets'">
+        <div class="tab-bar">
+          <button class="tab-btn" :class="{active: tab === 'sets'}" @click="tab='sets'">📁 集列表 ({{ setRows.length }})</button>
+          <button class="tab-btn" :class="{active: tab === 'beams'}" @click="tab='beams'">🔩 梁明细 ({{ beamRows.length }})</button>
+          <span style="flex:1"></span>
+          <button class="btn" @click="copyCurrent">📋 复制当前表</button>
+          <button class="btn secondary" @click="exportExcel">📥 导出全部 Excel</button>
+        </div>
+        <div class="table-wrap">
+          <table v-if="tab==='sets' && setRows.length">
+            <thead><tr><th>#</th><th>集名称</th></tr></thead>
+            <tbody>
+              <tr v-for="(r, i) in setRows" :key="'s'+i"><td>{{ i+1 }}</td><td class="lc-col">{{ r.set }}</td></tr>
+            </tbody>
+          </table>
+          <table v-else-if="tab==='beams' && beamRows.length">
+            <thead><tr><th>#</th><th>梁名</th><th>分段</th><th>截面</th><th>材料</th><th>长度 [mm]</th><th>X1 [mm]</th><th>Y1 [mm]</th><th>Z1 [mm]</th><th>X2 [mm]</th><th>Y2 [mm]</th><th>Z2 [mm]</th></tr></thead>
+            <tbody>
+              <tr v-for="(r, i) in beamRows" :key="'b'+i">
+                <td>{{ i+1 }}</td><td class="lc-col">{{ r.beam }}</td><td>{{ r.seg }}</td><td>{{ r.section }}</td><td>{{ r.material }}</td><td class="num">{{ r.length }}</td>
+                <td class="num">{{ r.x1 }}</td><td class="num">{{ r.y1 }}</td><td class="num">{{ r.z1 }}</td>
+                <td class="num">{{ r.x2 }}</td><td class="num">{{ r.y2 }}</td><td class="num">{{ r.z2 }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="empty-hint" v-else>未识别到数据</div>
+        </div>
+      </template>
+
+      <!-- ★ 工况/分析类型：原有三个 Tab -->
+      <template v-else>
+      <div class="tab-bar">
+        <button class="tab-btn" :class="{active:tab==='overview'}" @click="tab='overview'">📋 工况总览 ({{ lcRows.length }})</button>
+        <button class="tab-btn" :class="{active:tab==='summary'}" @click="tab='summary'">📊 载荷汇总 ({{ summaryRows.length }})</button>
+        <button class="tab-btn" :class="{active:tab==='detail'}" @click="tab='detail'">🔍 载荷明细 ({{ detailRows.length }})</button>
+        <span style="flex:1"></span>
+        <button class="btn" @click="copyCurrent">📋 复制当前表</button>
+        <button class="btn secondary" @click="exportExcel">📥 导出全部 Excel</button>
+      </div>
+
+      <!-- 工况总览 -->
+      <div class="table-wrap" v-show="tab==='overview'">
+        <!-- 新增：工况名称横向列表（单独复制用）——仅纯工况文件（Load Cases 视角）显示 -->
+        <div class="lc-list-bar" v-if="fileType === 'loadcases' && lcRows.length">
+          <div class="lc-list-label">📌 工况名称列表</div>
+          <div class="lc-list-box" @click="copyLcList">
+            <span v-for="(r,i) in lcRows" :key="'l'+i" class="lc-item">{{ r.name }}</span>
+          </div>
+          <button class="btn lc-copy-btn" @click="copyLcList">📋 复制工况名列表</button>
+          <div class="lc-list-hint">点击列表或按钮复制 → Excel 粘贴为横向一行（Tab 分隔）</div>
+        </div>
+        <table v-if="lcRows.length">
+          <thead><tr><th>#</th><th>工况名称 (Load Case)</th><th>描述</th><th>FEM Loadcase</th><th>FEM LC Rule</th></tr></thead>
+          <tbody>
+            <tr v-for="(r,i) in lcRows" :key="i">
+              <td>{{ i+1 }}</td><td class="lc-col">{{ r.name }}</td><td>{{ r.desc }}</td><td class="num">{{ r.fem }}</td><td>{{ r.rule }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="empty-hint" v-else>未识别到工况总览表</div>
+      </div>
+
+      <!-- 载荷汇总 -->
+      <div class="table-wrap" v-show="tab==='summary'">
+        <table v-if="summaryRows.length">
+          <thead><tr><th>#</th><th>工况</th><th>载荷类别</th><th>Force X [{{ units.force }}]</th><th>Force Y [{{ units.force }}]</th><th>Force Z [{{ units.force }}]</th><th>Moment X [{{ units.moment }}]</th><th>Moment Y [{{ units.moment }}]</th><th>Moment Z [{{ units.moment }}]</th></tr></thead>
+          <tbody>
+            <tr v-for="(r,i) in summaryRows" :key="i">
+              <td>{{ i+1 }}</td><td class="lc-col">{{ r.lc }}</td><td>{{ r.cat }}</td>
+              <td class="num">{{ r.fx }}</td><td class="num">{{ r.fy }}</td><td class="num">{{ r.fz }}</td>
+              <td class="num">{{ r.mx }}</td><td class="num">{{ r.my }}</td><td class="num">{{ r.mz }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="empty-hint" v-else>未识别到载荷汇总数据</div>
+      </div>
+
+      <!-- 载荷明细（按工况分组） -->
+      <div class="table-wrap" v-show="tab==='detail'">
+        <table v-if="groupedDetail.length">
+          <thead><tr><th>#</th><th>载荷名</th><th>Concept</th><th>类型</th><th>Usage</th><th>Force X [{{ units.force }}]</th><th>Force Y [{{ units.force }}]</th><th>Force Z [{{ units.force }}]</th><th>Moment X [{{ units.moment }}]</th><th>Moment Y [{{ units.moment }}]</th><th>Moment Z [{{ units.moment }}]</th></tr></thead>
+          <tbody>
+            <template v-for="(g, gi) in groupedDetail" :key="'g'+gi">
+              <tr class="group-row">
+                <td colspan="11">
+                  <span class="group-lc">📁 {{ g.lc }}</span>
+                  <span class="group-count">{{ g.items.length }} 个载荷</span>
+                </td>
+              </tr>
+              <tr v-for="(r, i) in g.items" :key="gi+'-'+i">
+                <td>{{ i+1 }}</td><td>{{ r.name }}</td><td>{{ r.concept }}</td><td>{{ r.type }}</td><td>{{ r.usage }}</td>
+                <td class="num">{{ r.fx }}</td><td class="num">{{ r.fy }}</td><td class="num">{{ r.fz }}</td>
+                <td class="num">{{ r.mx }}</td><td class="num">{{ r.my }}</td><td class="num">{{ r.mz }}</td>
+              </tr>
+              <tr class="total-row">
+                <td colspan="5">∑ 合计</td>
+                <td class="num total-val">{{ g.totals.fx }}</td><td class="num total-val">{{ g.totals.fy }}</td><td class="num total-val">{{ g.totals.fz }}</td>
+                <td class="num total-val">{{ g.totals.mx }}</td><td class="num total-val">{{ g.totals.my }}</td><td class="num total-val">{{ g.totals.mz }}</td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <div class="empty-hint" v-else>未识别到载荷明细数据</div>
+      </div>
+      </template>
+    </div>
+    </div>
+  </div>
+  </div>
+
+<script src="./static/vue.global.prod.js"></script>
+<script src="./static/xlsx.full.min.js"></script>
+<script>
+/* ── Image Zoom Module (inline, 备用) ── */
+(function(){'use strict';var _scale=1,_dx=0,_dy=0,_drag=false,_sx=0,_sy=0,_mx=0,_my=0;
+function createModal(){var m=document.createElement('div');m.id='diaM';m.className='diagram-modal';
+m.onclick=function(e){if(e.target===m)closeDia();};
+var c=document.createElement('div');c.innerHTML='&times;';c.className='modal-close';c.onclick=closeDia;m.appendChild(c);
+var img=document.createElement('img');img.id='diaImg';img.ondragstart=function(){return false;};
+img.style.cssText='display:inline-block;max-width:92vw;max-height:90vh;object-fit:contain;margin-top:16px;border-radius:4px;box-shadow:0 4px 24px rgba(0,0,0,.4);user-select:none;cursor:grab;transform-origin:center center;background:#fff;';
+m.appendChild(img);
+var l=document.createElement('div');l.id='diaL';l.className='modal-label';m.appendChild(l);
+var zb=document.createElement('div');zb.className='modal-zoom-bar';
+zb.innerHTML='<span class="zoom-btn" data-d="-0.2">−</span><span class="zoom-level" id="diaZ">100%</span><span class="zoom-btn" data-d="0.2">+</span><span class="zoom-btn" data-d="0">↺</span>';
+zb.onclick=function(e){var t=e.target;if(!t.classList.contains('zoom-btn'))return;
+var d=parseFloat(t.getAttribute('data-d'));if(d===0){_scale=1;_dx=0;_dy=0;}else{_scale=Math.max(0.3,Math.min(5,_scale+d));}updateTransform();};
+m.appendChild(zb);
+m.addEventListener('wheel',function(e){e.preventDefault();
+var r=m.getBoundingClientRect();var mx=e.clientX-r.left,my=e.clientY-r.top;var os=_scale;
+_scale=Math.max(0.3,Math.min(5,_scale+(e.deltaY>0?-0.1:0.1)));var ra=_scale/os;
+_dx=mx-ra*(mx-_dx);_dy=my-ra*(my-_dy);updateTransform();},{passive:false});
+img.addEventListener('mousedown',function(e){if(e.button!==0)return;_drag=true;_sx=_dx;_sy=_dy;_mx=e.clientX;_my=e.clientY;img.style.cursor='grabbing';e.stopPropagation();e.preventDefault();});
+document.addEventListener('mousemove',function(e){if(!_drag)return;_dx=_sx+(e.clientX-_mx);_dy=_sy+(e.clientY-_my);updateTransform();});
+document.addEventListener('mouseup',function(){if(_drag){_drag=false;var i2=document.getElementById('diaImg');if(i2)i2.style.cursor='grab';}});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeDia();});
+document.body.appendChild(m);}
+function updateTransform(){var z=document.getElementById('diaZ');if(z)z.textContent=Math.round(_scale*100)+'%';
+var img=document.getElementById('diaImg');if(img)img.style.transform='translate('+_dx+'px,'+_dy+'px) scale('+_scale+')';}
+function ensureModal(){if(!document.getElementById('diaM'))createModal();}
+window.openDia=function(n,l){ensureModal();var img=document.getElementById('diaImg');if(!img)return;
+var imgPath=(n.indexOf('./')===0)?n:(n.indexOf('/')>=0)?'./static/'+n:'./static/img/'+n;
+img.src=imgPath;img.alt=l||'';img.style.cursor='grab';img.style.transform='translate(0px,0px) scale(1)';
+var oldObj=document.getElementById('diaObj');if(oldObj)oldObj.remove();img.style.display='inline-block';
+var lbl=document.getElementById('diaL');if(lbl)lbl.textContent=l||'';
+_scale=1;_dx=0;_dy=0;updateTransform();document.getElementById('diaM').classList.add('open');};
+window.closeDia=function(){var m=document.getElementById('diaM');if(m)m.classList.remove('open');};
+window.zoomDia=function(d){if(d===0){_scale=1;_dx=0;_dy=0;}else{_scale=Math.max(0.3,Math.min(5,_scale+d));}updateTransform();};
+})();
+</script>
+<script>
+const { createApp, ref, reactive, computed, watch } = Vue;
+
+/* ── SESAM HTML 报告解析器 ── */
+function parseSesamReport(htmlText) {
+  const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+  const result = {
+    meta: {},           // 报告元信息
+    units: {},          // 动态单位（从表头提取，Force/Moment 单位可能随报告改变）
+    type: '',           // 文件类型：loadcases（纯工况）/ analysis（分析树含组合）/ properties（模型属性）/ sets（模型集）/ unknown
+    lcRows: [],         // 工况总览
+    summaryRows: [],    // 载荷汇总（每工况每类别）
+    detailRows: [],     // 载荷明细（逐载荷）
+    propTables: [],     // 属性表（properties 类型）：{name, headers, rows[]}
+    setRows: [],        // 集列表（sets 类型）：{set, items[]}
+    beamRows: []        // 梁明细（sets 类型）：{beam, section, material, length, x1, y1, z1, x2, y2, z2}
+  };
+
+  // 0. 文件类型识别（从顶层标题，跳过导航 .. 行）
+  const allBolds = doc.querySelectorAll('b');
+  let typeTitle = '';
+  for (const b of allBolds) {
+    const t = (b.textContent || '').trim();
+    if (t && t !== '..') { typeTitle = t; break; }
+  }
+  if (typeTitle === 'Load Cases') result.type = 'loadcases';
+  else if (/^Analysis\d+/.test(typeTitle)) result.type = 'analysis';
+  else if (typeTitle === 'Properties') result.type = 'properties';
+  else if (typeTitle === 'Sets') result.type = 'sets';
+  else result.type = 'unknown';
+
+  // 1. 报告元信息
+  const bodyText = doc.body ? doc.body.textContent || '' : '';
+  const savedMatch = bodyText.match(/Report saved\s+([\d/:\s]+)/);
+  if (savedMatch) result.meta.saved = savedMatch[1].trim();
+
+  // 2. 扫描 <b> 标题 + 紧邻表格（用 TreeWalker 按文档顺序收集标题和表格，表格归属最近的前置标题）
+  const ordered = [];
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_ELEMENT, {
+    acceptNode: function (el) {
+      if (el.tagName === 'B') { ordered.push({ type: 'title', el: el }); return NodeFilter.FILTER_ACCEPT; }
+      if (el.tagName === 'TABLE') { ordered.push({ type: 'table', el: el }); return NodeFilter.FILTER_ACCEPT; }
+      return NodeFilter.FILTER_SKIP;
+    }
+  });
+  while (walker.nextNode()) {}
+  let currentPath = '';
+
+  for (const item of ordered) {
+    if (item.type === 'title') {
+      currentPath = (item.el.textContent || '').trim();
+      continue;
+    }
+    const table = item.el;
+    // 提取表头（ccccc 灰底 td）
+    const headerCells = table.querySelectorAll('td[bgcolor="#cccccc"]');
+    if (headerCells.length === 0) continue;
+    const headers = Array.from(headerCells).map(h => (h.textContent || '').trim());
+
+    // 数据行（跳过 .. 行、表头行、空行）
+    const rows = Array.from(table.querySelectorAll('tr')).filter(tr => {
+      const txt = (tr.textContent || '').trim();
+      if (txt === '..' || txt.length === 0) return false;
+      if (tr.querySelector('a[name="index.htm"]')) return false;
+      // 表头行检测：包含"Name"和"Force X"或"Description"+"FEM"
+      if (/Name/.test(txt) && /(Force X|FEM Loadcase)/.test(txt)) return false;
+      return true;
+    });
+
+    // 判断表类型
+    const hdr = headers.join('|');
+
+    // ★ Properties 类型：收集所有子属性表（currentPath 形如 "Properties/Sections"）
+    if (result.type === 'properties' && currentPath.startsWith('Properties/')) {
+      const subName = currentPath.split('/')[1] || '';
+      const pRows = [];
+      for (const tr of rows) {
+        const cells = Array.from(tr.querySelectorAll('td')).map(td => (td.textContent || '').trim());
+        if (cells.length && !cells[0].startsWith('..') && !/^Name$/.test(cells[0])) {
+          pRows.push(cells);
+        }
+      }
+      if (pRows.length || subName) {
+        result.propTables.push({ name: subName, headers: headers, rows: pRows });
+      }
+      continue;
+    }
+
+    // ★ Sets 类型：收集集列表 + 梁明细（当前路径 Sets/Regular Sets/...）
+    if (result.type === 'sets' && currentPath.startsWith('Sets/')) {
+      const parts = currentPath.split('/');
+      // 集列表：仅 Sets/Regular Sets 表（45 行集名）——不含 Dynamic Sets / 集详情 / 梁板明细
+      if (currentPath === 'Sets/Regular Sets') {
+        for (const tr of rows) {
+          const cells = Array.from(tr.querySelectorAll('td')).map(td => (td.textContent || '').trim());
+          if (cells.length && !cells[0].startsWith('..') && !/^Name$/.test(cells[0])) {
+            result.setRows.push({ set: cells[0] });
+          }
+        }
+      }
+      // 梁明细：路径 Sets/Regular Sets/SetName/QQBmXXXXX（10列表：Segment#/X/Y/Z/Section/Material/Length）
+      if (parts.length === 4 && /QQBm/i.test(parts[3])) {
+        const beam = parts[3];
+        let x1 = '', y1 = '', z1 = '', x2 = '', y2 = '', z2 = '';
+        let seg = '', section = '', material = '', length = '';
+        for (const tr of rows) {
+          const cells = Array.from(tr.querySelectorAll('td')).map(td => (td.textContent || '').trim());
+          if (cells.length < 3 || cells[0].startsWith('..')) continue;
+          const nm = cells[0];
+          if (/\.segment\(\d+\)/.test(nm)) {
+            section = cells[7] || '';       // Section
+            material = cells[8] || '';      // Material
+            length = cells[9] || '';        // Length [mm]
+            seg = cells[3] || '';           // Segment #
+          }
+          if (/\.end1$/.test(nm)) { x1 = cells[4] || ''; y1 = cells[5] || ''; z1 = cells[6] || ''; }
+          if (/\.end2$/.test(nm)) { x2 = cells[4] || ''; y2 = cells[5] || ''; z2 = cells[6] || ''; }
+        }
+        result.beamRows.push({ beam, section, material, length, x1, y1, z1, x2, y2, z2, seg });
+      }
+      continue;
+    }
+
+    // 提取单位（从表头 "Force X [N]"、"Moment X [kN*m]" 动态解析，不硬编码）
+    if (!result.units.force || !result.units.moment) {
+      const fMatch = hdr.match(/Force X\s*\[([^\]]*)\]/);
+      const mMatch = hdr.match(/Moment X\s*\[([^\]]*)\]/);
+      if (fMatch) result.units.force = fMatch[1];
+      if (mMatch) result.units.moment = mMatch[1];
+    }
+
+    // A. 工况总览表：含 FEM Loadcase
+    if (hdr.includes('FEM Loadcase')) {
+      for (const tr of rows) {
+        const cells = Array.from(tr.querySelectorAll('td')).map(td => (td.textContent || '').trim());
+        // 真实工况必须有 FEM 编号（分析步骤子项如 Delete loads 无编号，过滤掉）
+        if (cells.length >= 5 && !cells[0].startsWith('..') && cells[3] && cells[3].trim() !== '') {
+          result.lcRows.push({ name: cells[0], desc: cells[2] || '', fem: cells[3] || '', rule: cells[4] || '' });
+        }
+      }
+      continue;
+    }
+
+    // B. 载荷汇总表（9列，含 Force X / Moment X，无 Concept/Usage）
+    if (hdr.includes('Force X') && hdr.includes('Moment X') && !hdr.includes('Concept') && !hdr.includes('Usage')) {
+      // 需要知道当前工况 —— 从标题路径解析
+      const lcName = currentPath.split('/')[1] || '';
+      for (const tr of rows) {
+        const cells = Array.from(tr.querySelectorAll('td')).map(td => (td.textContent || '').trim());
+        if (cells.length >= 9 && !cells[0].startsWith('..')) {
+          result.summaryRows.push({
+            lc: lcName, cat: cells[2] || cells[0],
+            fx: cells[3], fy: cells[4], fz: cells[5],
+            mx: cells[6], my: cells[7], mz: cells[8]
+          });
+        }
+      }
+      continue;
+    }
+
+    // C. 载荷明细表（含 Concept 或 Usage + Force X）
+    if (hdr.includes('Force X') && hdr.includes('Moment X')) {
+      const lcName = currentPath.split('/')[1] || '';
+      const isDetail = hdr.includes('Usage');
+      if (isDetail) {
+        const hasConcept = hdr.includes('Concept');
+        for (const tr of rows) {
+          const cells = Array.from(tr.querySelectorAll('td')).map(td => (td.textContent || '').trim());
+          if (cells.length < 9 || cells[0].startsWith('..')) continue;
+          let name, concept, type, usage;
+          if (hasConcept) {
+            // 11列: Name, Load, Concept, Description, Usage, Fx..Mz
+            name = cells[0]; concept = cells[2]; type = cells[3]; usage = cells[4];
+          } else {
+            // 10列: Name, Name(重复), Description, Usage, Fx..Mz
+            name = cells[0]; concept = ''; type = cells[2]; usage = cells[3];
+          }
+          // 力/力矩：从最后 6 个数值列取
+          const tail = cells.slice(-6);
+          result.detailRows.push({
+            lc: lcName, name, concept, type, usage,
+            fx: tail[0], fy: tail[1], fz: tail[2],
+            mx: tail[3], my: tail[4], mz: tail[5]
+          });
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
+createApp({
+  setup() {
+    const dragging = ref(false);
+    const fileName = ref('');
+    const fileSize = ref('');
+    const status = ref('');
+    const parsed = ref(null);
+    const units = ref({ force: 'N', moment: 'kN*m' });
+    const fileType = ref('');   // loadcases / analysis / unknown
+    const lcRows = ref([]);
+    const summaryRows = ref([]);
+    const detailRows = ref([]);
+    const propTables = ref([]);   // properties 类型的属性表
+    const propTab = ref(0);       // properties 当前选中的属性表
+    const setRows = ref([]);      // sets 类型的集列表
+    const beamRows = ref([]);     // sets 类型的梁明细
+    const tab = ref('overview');
+    const fileInput = ref(null);
+    const showHelp = ref(localStorage.getItem('sesam_help_open') !== '0');
+
+    // 载荷明细按工况分组（保持 FEM 排序后的顺序），每组附合计（注意单位：Force=N、Moment=kN·m，分列求和）
+    const groupedDetail = computed(() => {
+      const groups = [];
+      const map = new Map();
+      const num = (v) => { const n = parseFloat(v); return isNaN(n) ? 0 : n; };
+      for (const r of detailRows.value) {
+        if (!map.has(r.lc)) {
+          map.set(r.lc, { lc: r.lc, items: [], totals: null });
+          groups.push(map.get(r.lc));
+        }
+        const g = map.get(r.lc);
+        g.items.push(r);
+      }
+      for (const g of groups) {
+        let fx = 0, fy = 0, fz = 0, mx = 0, my = 0, mz = 0;
+        for (const r of g.items) {
+          fx += num(r.fx); fy += num(r.fy); fz += num(r.fz);
+          mx += num(r.mx); my += num(r.my); mz += num(r.mz);
+        }
+        // 保留合理小数位（去掉浮点尾巴），空数据组显示 '-'
+        const fmt = (v) => (v === 0 && g.items.every(r => (r.fx || r.fy || r.fz || r.mx || r.my || r.mz) === '')) ? '-' : parseFloat(v.toFixed(4)).toString();
+        g.totals = { fx: fmt(fx), fy: fmt(fy), fz: fmt(fz), mx: fmt(mx), my: fmt(my), mz: fmt(mz) };
+      }
+      return groups;
+    });
+
+    function toggleHelp() {
+      showHelp.value = !showHelp.value;
+      try { localStorage.setItem('sesam_help_open', showHelp.value ? '1' : '0'); } catch (e) {}
+    }
+
+    function pickFile() { fileInput.value.click(); }
+
+    function onDrop(e) {
+      dragging.value = false;
+      const f = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) handleFile(f);
+    }
+
+    function onFile(e) {
+      const f = e.target.files && e.target.files[0];
+      if (f) handleFile(f);
+      e.target.value = '';
+    }
+
+    function handleFile(f) {
+      fileName.value = f.name;
+      fileSize.value = (f.size / 1024).toFixed(1) + ' KB';
+      const reader = new FileReader();
+      reader.onload = function (ev) {
+        try {
+          const text = ev.target.result;
+          const r = parseSesamReport(text);
+          // 按 FEM Loadcase 编号升序排序（数字型），空值排最后
+          r.lcRows.sort((a, b) => {
+            const na = parseInt(a.fem) || 99999;
+            const nb = parseInt(b.fem) || 99999;
+            return na - nb;
+          });
+          // 汇总/明细表按工况排序后的顺序重排（保持三表一致）
+          const order = new Map();
+          r.lcRows.forEach((lc, i) => order.set(lc.name, i));
+          const byOrder = (a, b) => (order.get(a.lc) ?? 999) - (order.get(b.lc) ?? 999);
+          r.summaryRows.sort(byOrder);
+          r.detailRows.sort(byOrder);
+          lcRows.value = r.lcRows;
+          summaryRows.value = r.summaryRows;
+          detailRows.value = r.detailRows;
+          if (r.units.force) units.value.force = r.units.force;
+          if (r.units.moment) units.value.moment = r.units.moment;
+          fileType.value = r.type || 'unknown';
+          propTables.value = r.propTables || [];
+          setRows.value = r.setRows || [];
+          beamRows.value = r.beamRows || [];
+          parsed.value = true;
+          tab.value = 'overview';
+          status.value = '✅ 解析完成：' + (r.type === 'properties' ? r.propTables.length + ' 个属性表' : r.type === 'sets' ? r.setRows.length + ' 个集，' + r.beamRows.length + ' 根梁' : r.lcRows.length + ' 个工况，' + r.summaryRows.length + ' 条载荷汇总，' + r.detailRows.length + ' 条载荷明细') + (r.meta.saved ? '（报告时间 ' + r.meta.saved + '）' : '') + '（类型：' + (r.type === 'loadcases' ? '纯工况' : r.type === 'analysis' ? '分析树' : r.type === 'properties' ? '模型属性' : r.type === 'sets' ? '模型集' : '未知') + (r.type !== 'properties' && r.type !== 'sets' ? '；单位：Force=' + units.value.force + '，Moment=' + units.value.moment : '') + '）';
+        } catch (err) {
+          status.value = '❌ 解析失败：' + err.message;
+        }
+      };
+      reader.readAsText(f, 'utf-8');
+    }
+
+    // ── 复制工况名称列表（横向一行，Tab 分隔 → Excel 直接粘贴为一行动态列表）──
+    function copyLcList() {
+      if (!lcRows.value.length) return;
+      const tsv = lcRows.value.map(r => r.name).join('\t');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(tsv).then(() => {
+          status.value = '✅ 已复制 ' + lcRows.value.length + ' 个工况名（横向一行），粘贴到 Excel 后每个单元格一个';
+        }).catch(() => fallbackCopy(tsv));
+      } else {
+        fallbackCopy(tsv);
+      }
+    }
+
+    // ── 复制当前属性表（TSV）──
+    function copyPropTable() {
+      const pt = propTables.value[propTab.value];
+      if (!pt || !pt.rows.length) return;
+      const aoa = [pt.headers.filter((h, i) => i !== 1 || pt.headers[i] !== pt.headers[0])].concat(pt.rows);
+      const tsv = aoa.map(r => r.join('\t')).join('\n');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(tsv).then(() => {
+          status.value = '✅ 已复制 ' + pt.name + '（' + pt.rows.length + ' 行）';
+        }).catch(() => fallbackCopy(tsv));
+      } else {
+        fallbackCopy(tsv);
+      }
+    }
+
+    // ── 导出全部属性表 Excel（每属性表一个 sheet）──
+    function exportPropExcel() {
+      const wb = XLSX.utils.book_new();
+      for (const pt of propTables.value) {
+        const hdr = pt.headers.filter((h, i) => i !== 1 || pt.headers[i] !== pt.headers[0]);
+        const ws = XLSX.utils.aoa_to_sheet([hdr].concat(pt.rows));
+        ws['!cols'] = hdr.map(h => ({ wch: Math.max(12, Math.min(30, (h.length + 4))) }));
+        XLSX.utils.book_append_sheet(wb, ws, pt.name.slice(0, 31));
+      }
+      try {
+        XLSX.writeFile(wb, 'SESAM模型属性.xlsx');
+        status.value = '✅ 已导出模型属性 Excel（' + propTables.value.length + ' 个属性表）';
+      } catch (e) {
+        status.value = '❌ 导出失败';
+      }
+    }
+
+    // ── 复制当前表（TSV，Excel 直接粘贴）──
+    function copyCurrent() {
+      const aoa = currentAOA();
+      if (!aoa || !aoa.length) return;
+      const tsv = aoa.map(r => r.join('\t')).join('\n');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(tsv).then(() => {
+          status.value = '✅ 已复制 ' + (aoa.length - 1) + ' 行数据，可直接粘贴到 Excel';
+        }).catch(() => fallbackCopy(tsv));
+      } else {
+        fallbackCopy(tsv);
+      }
+    }
+
+    function currentAOA() {
+      if (fileType.value === 'properties') {
+        const pt = propTables.value[propTab.value];
+        if (!pt) return [];
+        return [pt.headers.filter((h, i) => i !== 1 || pt.headers[i] !== pt.headers[0])].concat(pt.rows);
+      }
+      if (fileType.value === 'sets') {
+        if (tab.value === 'sets') return [['集名称']].concat(setRows.value.map(r => [r.set]));
+        if (tab.value === 'beams') return [['梁名', '分段', '截面', '材料', '长度 [mm]', 'X1 [mm]', 'Y1 [mm]', 'Z1 [mm]', 'X2 [mm]', 'Y2 [mm]', 'Z2 [mm]']].concat(
+          beamRows.value.map(r => [r.beam, r.seg, r.section, r.material, r.length, r.x1, r.y1, r.z1, r.x2, r.y2, r.z2]));
+      }
+      const u = units.value;
+      if (tab.value === 'overview') {
+        return [['工况名称', '描述', 'FEM Loadcase', 'FEM LC Rule']].concat(
+          lcRows.value.map(r => [r.name, r.desc, r.fem, r.rule]));
+      } else if (tab.value === 'summary') {
+        return [['工况', '载荷类别', 'Force X [' + u.force + ']', 'Force Y [' + u.force + ']', 'Force Z [' + u.force + ']', 'Moment X [' + u.moment + ']', 'Moment Y [' + u.moment + ']', 'Moment Z [' + u.moment + ']']].concat(
+          summaryRows.value.map(r => [r.lc, r.cat, r.fx, r.fy, r.fz, r.mx, r.my, r.mz]));
+      } else {
+        return [['工况', '载荷名', 'Concept', '类型', 'Usage', 'Force X [' + u.force + ']', 'Force Y [' + u.force + ']', 'Force Z [' + u.force + ']', 'Moment X [' + u.moment + ']', 'Moment Y [' + u.moment + ']', 'Moment Z [' + u.moment + ']']].concat(
+          detailRows.value.map(r => [r.lc, r.name, r.concept, r.type, r.usage, r.fx, r.fy, r.fz, r.mx, r.my, r.mz]));
+      }
+    }
+
+    function fallbackCopy(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); status.value = '✅ 已复制（兼容模式）'; }
+      catch (e) { status.value = '❌ 复制失败，请手动选择'; }
+      document.body.removeChild(ta);
+    }
+
+    // ── 导出全部 Excel ──
+    function exportExcel() {
+      const wb = XLSX.utils.book_new();
+      // ★ Sets 类型：集列表 + 梁明细
+      if (fileType.value === 'sets') {
+        const wsS = XLSX.utils.aoa_to_sheet([['集名称']].concat(setRows.value.map(r => [r.set])));
+        wsS['!cols'] = [{wch:30}];
+        XLSX.utils.book_append_sheet(wb, wsS, '集列表');
+        const wsB = XLSX.utils.aoa_to_sheet([['梁名', '分段', '截面', '材料', '长度 [mm]', 'X1 [mm]', 'Y1 [mm]', 'Z1 [mm]', 'X2 [mm]', 'Y2 [mm]', 'Z2 [mm]']].concat(
+          beamRows.value.map(r => [r.beam, r.seg, r.section, r.material, r.length, r.x1, r.y1, r.z1, r.x2, r.y2, r.z2])));
+        wsB['!cols'] = [{wch:18},{wch:10},{wch:18},{wch:8},{wch:10},{wch:10},{wch:10},{wch:10},{wch:10},{wch:10},{wch:10}];
+        XLSX.utils.book_append_sheet(wb, wsB, '梁明细');
+        try {
+          XLSX.writeFile(wb, 'SESAM模型集.xlsx');
+          status.value = '✅ 已导出模型集 Excel（集列表 + 梁明细）';
+        } catch (e) {
+          status.value = '❌ 导出失败';
+        }
+        return;
+      }
+      // Sheet1: 工况总览
+      const ws1 = XLSX.utils.aoa_to_sheet([['工况名称', '描述', 'FEM Loadcase', 'FEM LC Rule']].concat(
+        lcRows.value.map(r => [r.name, r.desc, r.fem, r.rule])));
+      ws1['!cols'] = [{wch:30},{wch:16},{wch:12},{wch:12}];
+      XLSX.utils.book_append_sheet(wb, ws1, '工况总览');
+      // Sheet2: 载荷汇总
+      const u = units.value;
+      const ws2 = XLSX.utils.aoa_to_sheet([['工况', '载荷类别', 'Force X [' + u.force + ']', 'Force Y [' + u.force + ']', 'Force Z [' + u.force + ']', 'Moment X [' + u.moment + ']', 'Moment Y [' + u.moment + ']', 'Moment Z [' + u.moment + ']']].concat(
+        summaryRows.value.map(r => [r.lc, r.cat, r.fx, r.fy, r.fz, r.mx, r.my, r.mz])));
+      ws2['!cols'] = [{wch:30},{wch:20},{wch:12},{wch:12},{wch:12},{wch:14},{wch:14},{wch:14}];
+      XLSX.utils.book_append_sheet(wb, ws2, '载荷汇总');
+      // Sheet3: 载荷明细（按工况分组 + 每组合计，与网页显示一致；单位从报告表头动态提取）
+      const det = [['工况', '载荷名', 'Concept', '类型', 'Usage', 'Force X [' + u.force + ']', 'Force Y [' + u.force + ']', 'Force Z [' + u.force + ']', 'Moment X [' + u.moment + ']', 'Moment Y [' + u.moment + ']', 'Moment Z [' + u.moment + ']']];
+      for (const g of groupedDetail.value) {
+        det.push([g.lc + '（' + g.items.length + ' 个载荷）', '', '', '', '', '', '', '', '', '', '']);
+        for (const r of g.items) {
+          det.push([g.lc, r.name, r.concept, r.type, r.usage, r.fx, r.fy, r.fz, r.mx, r.my, r.mz]);
+        }
+        det.push(['∑ 合计', '', '', '', '', g.totals.fx, g.totals.fy, g.totals.fz, g.totals.mx, g.totals.my, g.totals.mz]);
+      }
+      const ws3 = XLSX.utils.aoa_to_sheet(det);
+      ws3['!cols'] = [{wch:30},{wch:14},{wch:10},{wch:26},{wch:8},{wch:12},{wch:12},{wch:12},{wch:14},{wch:14},{wch:14}];
+      XLSX.utils.book_append_sheet(wb, ws3, '载荷明细');
+      try {
+        XLSX.writeFile(wb, 'SESAM报告解析.xlsx');
+        status.value = '✅ 已导出 Excel（3 个工作表，载荷明细已分组并含合计）';
+      } catch (e) {
+        status.value = '❌ 导出失败';
+      }
+    }
+
+    return { dragging, fileName, fileSize, status, parsed, units, fileType, lcRows, summaryRows, detailRows, groupedDetail, propTables, propTab, setRows, beamRows, tab, fileInput, showHelp,
+             pickFile, onDrop, onFile, toggleHelp, copyLcList, copyCurrent, exportExcel, copyPropTable, exportPropExcel, openDia, closeDia };
+  }
+}).mount('#app');
+</script>
+</body>
+</html>

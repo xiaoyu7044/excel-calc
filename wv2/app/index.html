@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Excel 计算器</title>
+<!-- Luckysheet 样式 -->
+<link rel="stylesheet" href="css/luckysheet.css">
+<link rel="stylesheet" href="plugins/css/pluginsCss.css">
+<link rel="stylesheet" href="plugins/plugins.css">
+<link rel="stylesheet" href="assets/iconfont/iconfont.css">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+  #luckysheet { margin: 0; padding: 0; position: absolute; width: 100%; height: 100%; left: 0; top: 0; }
+</style>
+</head>
+<body>
+<div id="luckysheet"></div>
+
+<script src="jquery.min.js"></script>
+<script src="xlsx.full.min.js"></script>
+<script src="luckysheet.umd.js"></script>
+<script src="plugins/js/plugin.js"></script>
+<script>
+  $(function () {
+    // 初始化一个空白工作簿（100 行 × 26 列，与 Excel 一致 A-Z）
+    luckysheet.create({
+      container: 'luckysheet',
+      lang: 'zh',
+      title: 'Excel 计算器',
+      allowEdit: true,           // 允许编辑
+      forceCalculation: true,    // 强制计算（公式）
+      showtoolbar: true,         // 工具栏
+      showinfobar: true,         // 名称框/公式栏
+      showsheetbar: true,        // 底部 sheet 栏
+      enableAddRow: true,
+      enableAddBackTop: true,
+      userInfo: '',
+      row: 100,                  // 100 行
+      column: 26,                // 26 列 A-Z
+      data: [{
+        name: 'Sheet1',
+        row: 100,
+        column: 26,
+        celldata: []
+      }]
+    });
+  });
+</script>
+</body>
+</html>

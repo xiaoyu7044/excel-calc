@@ -1,0 +1,28 @@
+{
+  "tool_key": "sesam-report-extractor",
+  "name": "SESAM 报告解析器",
+  "version": "1.1.0",
+  "description": "解析 SESAM Modeller 导出的 HTML 报告（纯工况/分析树/模型属性/模型集 4 种格式），提取工况、载荷、属性、梁明细，一键复制到 Excel",
+  "description_tooltip": "上传 SESAM Modeller HTML 报告，自动识别格式：工况总览/载荷汇总/载荷明细（分组+合计）、模型属性表（Sections/Materials/Thicknesses）、模型集与梁明细（截面/材料/长度/坐标），支持复制到 Excel 与导出 xlsx",
+  "category": "脚本工具",
+  "entry_type": "iframe",
+  "entry_point": "index.html",
+  "icon": "📊",
+  "keywords": [
+    "SESAM",
+    "GeniE",
+    "报告解析",
+    "载荷",
+    "Load Case",
+    "HTML提取",
+    "Excel"
+  ],
+  "status_label": "已就绪",
+  "status_tag": "green",
+  "sort_order": 35,
+  "self_contained": true,
+  "has_history": false,
+  "warning": "解析基于报告 HTML 结构，不同版本 SESAM 输出可能有差异，请核对关键数值",
+  "footnote": "支持 SESAM Modeller 报告",
+  "created_by": "HSE-Studio"
+}

@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>加速度计算-纵横倾</title>
+<style>
+:root{
+  --bg:#0d1117;--bg2:#161b22;--bg3:#1c2128;--bg4:#21262d;
+  --card:rgba(22,27,34,.85);--border:#30363d;--border2:#484f58;
+  --text:#e6edf3;--text2:#8b949e;--text3:#607b96;
+  --accent:#58a6ff;--accent2:#3b8ee0;--green:#3fb950;--yellow:#d29922;--red:#f85149;
+  --radius:6px;--font:Consolas,"Microsoft YaHei",monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13px;line-height:1.4}
+.app-wrap{display:flex;gap:10px;padding:10px;height:100%}
+.card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);padding:10px}
+.card h3{font-size:14px;margin-bottom:8px;color:var(--accent)}
+.card h3 .badge{font-size:10px;background:var(--accent);color:#fff;padding:1px 6px;border-radius:3px;margin-left:6px;vertical-align:middle}
+/* 左列：输入 + 示意图 */
+.left{width:340px;display:flex;flex-direction:column;gap:10px}
+.ig{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.ig label{width:130px;font-size:12px;color:var(--text2);flex-shrink:0}
+.ig input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);padding:4px 8px;font-family:var(--font);font-size:12px;height:26px}
+.ig input:focus{outline:none;border-color:var(--accent)}
+.ig .un{width:44px;font-size:11px;color:var(--text3);flex-shrink:0}
+.diagram-card{flex:1;min-height:0;text-align:center;display:flex;flex-direction:column;cursor:pointer}
+.diagram-card:hover{border-color:var(--accent2)}
+.diagram-card img{max-width:100%;max-height:170px;object-fit:contain;background:#fff;border-radius:4px;margin:auto;padding:4px;pointer-events:none}
+.diagram-card .dl{font-size:11px;color:var(--text3);margin-top:4px}
+.diagram-card .enlarge-hint{font-size:10px;color:var(--accent);margin-top:2px;opacity:0;transition:opacity .2s}
+.diagram-card:hover .enlarge-hint{opacity:1}
+/* 图片放大弹窗 */
+.diagram-modal{display:none;position:fixed;z-index:99999;inset:0;background:rgba(0,0,0,.9);text-align:center;padding:20px}
+.diagram-modal.open{display:block}
+.diagram-modal .modal-close{position:absolute;top:10px;right:18px;z-index:10;font-size:30px;color:#fff;cursor:pointer;width:38px;height:38px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(255,255,255,.08)}
+.diagram-modal img{display:inline-block;max-width:92vw;max-height:90vh;object-fit:contain;margin-top:16px;border-radius:4px;box-shadow:0 4px 24px rgba(0,0,0,.4);user-select:none;cursor:grab;transform-origin:center center;background:#fff}
+.diagram-modal .modal-label{position:absolute;bottom:44px;left:50%;transform:translateX(-50%);z-index:10;font-size:11px;color:#aaa;background:rgba(0,0,0,.5);padding:2px 12px;border-radius:8px;pointer-events:none}
+.diagram-modal .modal-zoom-bar{position:absolute;bottom:6px;left:50%;transform:translateX(-50%);z-index:10;display:flex;align-items:center;gap:4px;background:rgba(0,0,0,.6);padding:3px 8px;border-radius:12px}
+.diagram-modal .zoom-btn{width:22px;height:22px;border-radius:50%;border:1px solid rgba(255,255,255,.12);color:#fff;cursor:pointer;font-size:12px;display:inline-flex;align-items:center;justify-content:center;line-height:1}
+.diagram-modal .zoom-btn:hover{background:rgba(255,255,255,.1)}
+.diagram-modal .zoom-level{color:#aaa;font-size:9px;min-width:24px;text-align:center}
+/* 右列：结果 */
+.right{flex:1;display:flex;flex-direction:column;gap:10px;min-width:0}
+.rtable{width:100%;border-collapse:collapse;font-size:12px}
+.rtable th{background:var(--bg3);color:var(--text2);padding:5px 6px;text-align:center;border:1px solid var(--border);font-weight:600}
+.rtable td{padding:5px 6px;text-align:center;border:1px solid var(--border)}
+.rtable td:first-child{text-align:left}
+.rtable .v{color:var(--accent);font-weight:600}
+.rtable .g{color:var(--green)}
+.rtable .y{color:var(--yellow)}
+.section-title{font-size:12px;color:var(--text2);margin-bottom:6px;display:flex;align-items:center;gap:6px}
+.section-title::before{content:"";display:inline-block;width:4px;height:14px;background:var(--accent);border-radius:2px}
+.formula-note{font-size:11px;color:var(--text3);margin-top:6px;line-height:1.6}
+.formula-note code{background:var(--bg3);padding:1px 4px;border-radius:3px;color:var(--yellow);font-family:var(--font)}
+.disclaimer{margin-top:auto;padding:8px 10px;background:rgba(210,153,34,.08);border-left:3px solid var(--yellow);border-radius:4px;font-size:11px;color:var(--text2)}
+/* Tab 栏 */
+.tab-bar{display:flex;gap:4px;margin-bottom:10px}
+.tab-btn{background:var(--bg3);border:1px solid var(--border);color:var(--text2);border-radius:5px;padding:5px 16px;font-size:12px;cursor:pointer;font-family:var(--font);transition:all .15s}
+.tab-btn:hover{color:var(--text);border-color:var(--accent2)}
+.tab-btn.active{background:var(--accent);border-color:var(--accent);color:#fff}
+/* 批量计算 */
+.batch-wrap{display:flex;flex-direction:column;gap:10px;height:100%}
+.batch-input-row{display:flex;gap:10px;min-height:0;flex:1}
+.paste-card{width:46%;display:flex;flex-direction:column}
+.paste-card h3{font-size:13px;color:var(--text2);margin-bottom:6px}
+.paste-area{flex:1;width:100%;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-family:var(--font);font-size:11px;padding:8px;resize:none;min-height:120px;line-height:1.5}
+.paste-area:focus{outline:none;border-color:var(--accent)}
+.paste-hint{font-size:10px;color:var(--text3);margin-top:4px;line-height:1.5}
+.batch-result-card{flex:1;display:flex;flex-direction:column;min-width:0}
+.batch-result-card h3{font-size:13px;color:var(--text2);margin-bottom:6px}
+.batch-table-wrap{flex:1;overflow:auto;border:1px solid var(--border);border-radius:4px;min-height:120px}
+.batch-table{width:100%;border-collapse:collapse;font-size:11px;white-space:nowrap}
+.batch-table th{background:var(--bg3);color:var(--text2);padding:4px 6px;border:1px solid var(--border);position:sticky;top:0;z-index:1;font-weight:600}
+.batch-table td{padding:3px 6px;border:1px solid var(--border);text-align:center}
+.batch-table td:first-child{text-align:left;color:var(--text3)}
+.batch-table .v{color:var(--accent);font-weight:600}
+.batch-table tr:nth-child(even){background:var(--bg2)}
+.batch-table tr:hover{background:rgba(88,166,255,.08)}
+.batch-btns{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.btn{background:var(--accent);color:#fff;border:none;border-radius:4px;padding:6px 14px;font-size:12px;cursor:pointer;font-family:var(--font);transition:opacity .15s}
+.btn:hover{opacity:.85}
+.btn.secondary{background:var(--bg3);color:var(--text);border:1px solid var(--border2)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.batch-status{font-size:11px;color:var(--text2);margin-top:6px;min-height:16px}
+.empty-hint{color:var(--text3);font-size:11px;text-align:center;padding:24px 8px}
+/* 工作台按钮 */
+.fw-open-btn{position:fixed;right:12px;bottom:12px;z-index:999;background:var(--accent);color:#fff;border:none;border-radius:20px;padding:6px 14px;font-size:12px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3);opacity:.7;transition:opacity .2s}
+.fw-open-btn:hover{opacity:1}
+@media (max-width:640px){
+  .app-wrap{flex-direction:column;overflow:auto}
+  .left{width:100%}
+  .diagram-card img{max-height:120px}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="app-wrap" style="flex-direction:column">
+    <div class="tab-bar">
+      <button class="tab-btn" :class="{active: tab==='single'}" @click="tab='single'">单工况</button>
+      <button class="tab-btn" :class="{active: tab==='batch'}" @click="tab='batch'">批量计算</button>
+    </div>
+    <!-- 单工况 -->
+    <div v-show="tab==='single'" style="display:flex;gap:10px;flex:1;min-height:0">
+    <div class="left">
+      <div class="card">
+        <h3>参数输入</h3>
+        <div class="ig"><label>纵倾角 θt</label><input v-model="trim" type="number" step="0.1" @input="calc"><span class="un">deg</span></div>
+        <div class="ig"><label>横倾角 ϕt</label><input v-model="heel" type="number" step="0.1" @input="calc"><span class="un">deg</span></div>
+        <div class="ig"><label>基础加速度 Ax</label><input v-model="ax" type="number" step="0.001" @input="calc"><span class="un">m/s²</span></div>
+        <div class="ig"><label>基础加速度 Ay</label><input v-model="ay" type="number" step="0.001" @input="calc"><span class="un">m/s²</span></div>
+        <div class="ig"><label>基础加速度 Az</label><input v-model="az" type="number" step="0.001" @input="calc"><span class="un">m/s²</span></div>
+        <div class="ig"><label>重力加速度 g</label><input v-model="g" type="number" step="0.00001" @input="calc"><span class="un">m/s²</span></div>
+      </div>
+      <div class="card diagram-card" @click="openDia('./assets/accel-diagram.png','纵倾/横倾加速度方向示意图')">
+        <h3>示意图</h3>
+        <img src="./assets/accel-diagram.png" alt="加速度方向示意图">
+        <div class="dl">纵倾/横倾加速度方向定义</div>
+        <div class="enlarge-hint">🔍 点击放大</div>
+      </div>
+    </div>
+    <!-- 右列：结果 -->
+    <div class="right">
+      <div class="card">
+        <h3>Head Sea <span class="badge">迎浪</span></h3>
+        <table class="rtable">
+          <tr><th style="width:46%">分量</th><th>公式</th><th>结果 (m/s²)</th></tr>
+          <tr><td>AX（纵向）</td><td>Ax + (g+Az)·sin θt</td><td class="v">{{ fmt(hs.ax) }}</td></tr>
+          <tr><td>AY（横向）</td><td>(g+Az)·sin ϕt</td><td class="v">{{ fmt(hs.ay) }}</td></tr>
+          <tr><td>AZ（垂向）</td><td>Az</td><td class="v">{{ fmt(hs.az) }}</td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <h3>Beam Seas <span class="badge">横浪</span></h3>
+        <table class="rtable">
+          <tr><th style="width:46%">分量</th><th>公式</th><th>结果 (m/s²)</th></tr>
+          <tr><td>AX（纵向）</td><td>(g+Az)·sin θt</td><td class="v">{{ fmt(bs.ax) }}</td></tr>
+          <tr><td>AY（横向）</td><td>Ay + (g+Az)·sin ϕt</td><td class="v">{{ fmt(bs.ay) }}</td></tr>
+          <tr><td>AZ（垂向）</td><td>Az</td><td class="v">{{ fmt(bs.az) }}</td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <h3>公式说明</h3>
+        <div class="formula-note">
+          <div>Head Sea AX = <code>Ax + Az·sin(θt) + g·sin(θt)</code></div>
+          <div>Head Sea AY = <code>(g + Az)·sin(ϕt)</code></div>
+          <div>Beam Seas AX = <code>(g + Az)·sin(θt)</code></div>
+          <div>Beam Seas AY = <code>Ay + (g + Az)·sin(ϕt)</code></div>
+          <div>其中 θt = 纵倾角，ϕt = 横倾角，g = 重力加速度（默认 9.80665 m/s²）</div>
+        </div>
+      </div>
+      <div class="disclaimer">
+        ⚠️ 使用须知：本工具来源于 <a href="https://mc.mcgg.cc" target="_blank" style="color:var(--accent)">mc.mcgg.cc</a>（个人业余制作，完全免费）。仅供在校学习、个人练习，<strong>严禁用于实际工程设计</strong>。所有计算算法未经过船级社或第三方机构校验，使用者应自行承担使用中的一切风险。
+      </div>
+    </div>
+    </div>
+    <!-- 批量计算 -->
+    <div v-show="tab==='batch'" class="batch-wrap" style="flex:1;min-height:0">
+      <div class="batch-input-row">
+        <div class="card paste-card">
+          <h3>📋 粘贴 Excel 数据</h3>
+          <textarea class="paste-area" v-model="pasteText" placeholder="从 Excel 复制数据后粘贴到这里（Ctrl+V）&#10;&#10;格式：每行一条工况，Tab 分隔&#10;列顺序：θt | ϕt | Ax | Ay | Az&#10;&#10;示例：&#10;5	15	0.4081	0.52998	0.63547&#10;10	20	0.5	0.6	0.7"></textarea>
+          <div class="paste-hint">📌 支持两种格式：<br>① 直接粘贴 Excel 选中区域（自动 Tab 分隔）<br>② 手动输入，每行 <code>θt ϕt Ax Ay Az</code>（Tab 或空格分隔）</div>
+        </div>
+        <div class="card batch-result-card">
+          <h3>📊 计算结果</h3>
+          <div class="batch-table-wrap">
+            <table class="batch-table" v-if="batchRows.length">
+              <thead><tr>
+                <th>#</th><th>θt°</th><th>ϕt°</th><th>Ax</th><th>Ay</th><th>Az</th>
+                <th>Head AX</th><th>Head AY</th><th>Head AZ</th>
+                <th>Beam AX</th><th>Beam AY</th><th>Beam AZ</th>
+              </tr></thead>
+              <tbody>
+                <tr v-for="(r,i) in batchRows" :key="i">
+                  <td>{{ i+1 }}</td>
+                  <td>{{ r.trim }}</td><td>{{ r.heel }}</td><td>{{ r.ax }}</td><td>{{ r.ay }}</td><td>{{ r.az }}</td>
+                  <td class="v">{{ r.hax }}</td><td class="v">{{ r.hay }}</td><td class="v">{{ r.haz }}</td>
+                  <td class="v">{{ r.bax }}</td><td class="v">{{ r.bay }}</td><td class="v">{{ r.baz }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="empty-hint" v-else>粘贴数据后自动计算，结果展示在这里</div>
+          </div>
+          <div class="batch-btns">
+            <button class="btn" @click="copyBatchToExcel" :disabled="!batchRows.length">📋 复制结果到 Excel</button>
+            <button class="btn secondary" @click="exportBatchExcel" :disabled="!batchRows.length">📥 导出 Excel</button>
+            <button class="btn secondary" @click="pasteText='';batchRows=[]">🗑️ 清空</button>
+          </div>
+          <div class="batch-status">{{ batchStatus }}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <button class="fw-open-btn" onclick="window.open('/workspace/?open=accel-trim-heel','_blank')">🪟 工作台</button>
+</div>
+
+<script src="./static/vue.global.prod.js"></script>
+<script src="./static/xlsx.full.min.js"></script>
+<script>
+/* ── Image Zoom Module (inline) ── */
+(function(){'use strict';var _scale=1,_dx=0,_dy=0,_drag=false,_sx=0,_sy=0,_mx=0,_my=0;
+function createModal(){var m=document.createElement('div');m.id='diaM';m.className='diagram-modal';
+m.onclick=function(e){if(e.target===m)closeDia();};
+var c=document.createElement('div');c.innerHTML='&times;';c.className='modal-close';c.onclick=closeDia;m.appendChild(c);
+var img=document.createElement('img');img.id='diaImg';img.ondragstart=function(){return false;};
+img.style.cssText='display:inline-block;max-width:92vw;max-height:90vh;object-fit:contain;margin-top:16px;border-radius:4px;box-shadow:0 4px 24px rgba(0,0,0,.4);user-select:none;cursor:grab;transform-origin:center center;background:#fff;';
+m.appendChild(img);
+var l=document.createElement('div');l.id='diaL';l.className='modal-label';m.appendChild(l);
+var zb=document.createElement('div');zb.className='modal-zoom-bar';
+zb.innerHTML='<span class="zoom-btn" data-d="-0.2">−</span><span class="zoom-level" id="diaZ">100%</span><span class="zoom-btn" data-d="0.2">+</span><span class="zoom-btn" data-d="0">↺</span>';
+zb.onclick=function(e){var t=e.target;if(!t.classList.contains('zoom-btn'))return;
+var d=parseFloat(t.getAttribute('data-d'));if(d===0){_scale=1;_dx=0;_dy=0;}else{_scale=Math.max(0.3,Math.min(5,_scale+d));}updateTransform();};
+m.appendChild(zb);
+m.addEventListener('wheel',function(e){e.preventDefault();
+var r=m.getBoundingClientRect();var mx=e.clientX-r.left,my=e.clientY-r.top;var os=_scale;
+_scale=Math.max(0.3,Math.min(5,_scale+(e.deltaY>0?-0.1:0.1)));var ra=_scale/os;
+_dx=mx-ra*(mx-_dx);_dy=my-ra*(my-_dy);updateTransform();},{passive:false});
+img.addEventListener('mousedown',function(e){if(e.button!==0)return;_drag=true;_sx=_dx;_sy=_dy;_mx=e.clientX;_my=e.clientY;img.style.cursor='grabbing';e.stopPropagation();e.preventDefault();});
+document.addEventListener('mousemove',function(e){if(!_drag)return;_dx=_sx+(e.clientX-_mx);_dy=_sy+(e.clientY-_my);updateTransform();});
+document.addEventListener('mouseup',function(){if(_drag){_drag=false;var i2=document.getElementById('diaImg');if(i2)i2.style.cursor='grab';}});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeDia();});
+document.body.appendChild(m);}
+function updateTransform(){var z=document.getElementById('diaZ');if(z)z.textContent=Math.round(_scale*100)+'%';
+var img=document.getElementById('diaImg');if(img)img.style.transform='translate('+_dx+'px,'+_dy+'px) scale('+_scale+')';}
+function ensureModal(){if(!document.getElementById('diaM'))createModal();}
+window.openDia=function(n,l){ensureModal();var img=document.getElementById('diaImg');if(!img)return;
+var imgPath=(n.indexOf('./')===0)?n:(n.indexOf('/')>=0)?'./static/'+n:'./static/img/'+n;
+img.src=imgPath;img.alt=l||'';img.style.cursor='grab';img.style.transform='translate(0px,0px) scale(1)';
+var oldObj=document.getElementById('diaObj');if(oldObj)oldObj.remove();img.style.display='inline-block';
+var lbl=document.getElementById('diaL');if(lbl)lbl.textContent=l||'';
+_scale=1;_dx=0;_dy=0;updateTransform();document.getElementById('diaM').classList.add('open');};
+window.closeDia=function(){var m=document.getElementById('diaM');if(m)m.classList.remove('open');};
+window.zoomDia=function(d){if(d===0){_scale=1;_dx=0;_dy=0;}else{_scale=Math.max(0.3,Math.min(5,_scale+d));}updateTransform();};
+})();
+</script>
+<script>
+const { createApp, ref, reactive, computed, watch } = Vue;
+
+createApp({
+  setup() {
+    const tab = ref('single');
+    const trim = ref(5);
+    const heel = ref(15);
+    const ax = ref(0.4081);
+    const ay = ref(0.52998);
+    const az = ref(0.63547);
+    const g = ref(9.80665);
+
+    const hs = reactive({ ax: 0, ay: 0, az: 0 });
+    const bs = reactive({ ax: 0, ay: 0, az: 0 });
+
+    // 批量模式
+    const pasteText = ref('');
+    const batchRows = ref([]);
+    const batchStatus = ref('');
+
+    function calcOne(t, h, axv, ayv, azv, gv) {
+      const st = Math.sin(t * Math.PI / 180);
+      const sh = Math.sin(h * Math.PI / 180);
+      return {
+        hax: axv + azv * st + st * gv,
+        hay: azv * sh + sh * gv,
+        haz: azv,
+        bax: (gv + azv) * st,
+        bay: ayv + (azv + gv) * sh,
+        baz: azv
+      };
+    }
+
+    function calc() {
+      const t = parseFloat(trim.value) || 0;
+      const h = parseFloat(heel.value) || 0;
+      const axv = parseFloat(ax.value) || 0;
+      const ayv = parseFloat(ay.value) || 0;
+      const azv = parseFloat(az.value) || 0;
+      const gv = parseFloat(g.value) || 0;
+      const r = calcOne(t, h, axv, ayv, azv, gv);
+      hs.ax = r.hax; hs.ay = r.hay; hs.az = r.haz;
+      bs.ax = r.bax; bs.ay = r.bay; bs.az = r.baz;
+
+      try {
+        window.parent.postMessage({ type: 'MCGG_CACHE_DATA', data: getInputState() }, '*');
+      } catch (e) {}
+    }
+
+    // 解析粘贴文本（支持 Tab / 多空格 / 逗号分隔）
+    function parsePaste(text) {
+      const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0);
+      const rows = [];
+      for (const line of lines) {
+        // 跳过表头行（含非数字字符多的行）
+        const parts = line.split(/[\t,;]+|\s{2,}/).filter(p => p.length > 0);
+        // 也支持单个空格分隔（Excel 复制是 Tab，手动输入可能空格）
+        const parts2 = parts.length >= 5 ? parts : line.split(/\s+/).filter(p => p.length > 0);
+        const nums = parts2.map(p => parseFloat(p.replace(/[°\s]/g, '')));
+        if (nums.length >= 5 && nums.slice(0, 5).every(n => !isNaN(n))) {
+          rows.push({ trim: nums[0], heel: nums[1], ax: nums[2], ay: nums[3], az: nums[4] });
+        }
+      }
+      return rows;
+    }
+
+    // 批量计算
+    function calcBatch() {
+      const gv = parseFloat(g.value) || 9.80665;
+      const rows = parsePaste(pasteText.value);
+      batchRows.value = rows.map(r => {
+        const c = calcOne(r.trim, r.heel, r.ax, r.ay, r.az, gv);
+        const fmt4 = v => Math.round(v * 10000) / 10000;
+        return {
+          trim: r.trim, heel: r.heel, ax: r.ax, ay: r.ay, az: r.az,
+          hax: fmt4(c.hax), hay: fmt4(c.hay), haz: fmt4(c.haz),
+          bax: fmt4(c.bax), bay: fmt4(c.bay), baz: fmt4(c.baz)
+        };
+      });
+      batchStatus.value = rows.length ? `✅ 已计算 ${rows.length} 条工况（g=${gv} m/s²）` : '⚠️ 未识别到有效数据，请检查格式';
+    }
+
+    // 复制结果到 Excel（TSV 格式）
+    function copyBatchToExcel() {
+      const gv = parseFloat(g.value) || 9.80665;
+      const rows = parsePaste(pasteText.value).map(r => {
+        const c = calcOne(r.trim, r.heel, r.ax, r.ay, r.az, gv);
+        return { trim: r.trim, heel: r.heel, ax: r.ax, ay: r.ay, az: r.az, ...c };
+      });
+      if (!rows.length) { batchStatus.value = '⚠️ 无数据可复制'; return; }
+      const fmt4 = v => Math.round(v * 10000) / 10000;
+      const header = ['θt(deg)', 'ϕt(deg)', 'Ax(m/s2)', 'Ay(m/s2)', 'Az(m/s2)',
+        'Head_AX', 'Head_AY', 'Head_AZ', 'Beam_AX', 'Beam_AY', 'Beam_AZ'];
+      const lines = [header.join('\t')];
+      for (const r of rows) {
+        lines.push([r.trim, r.heel, r.ax, r.ay, r.az,
+          fmt4(r.hax), fmt4(r.hay), fmt4(r.haz), fmt4(r.bax), fmt4(r.bay), fmt4(r.baz)].join('\t'));
+      }
+      const tsv = lines.join('\n');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(tsv).then(() => {
+          batchStatus.value = `✅ 已复制 ${rows.length} 条结果，可直接粘贴到 Excel`;
+        }).catch(() => fallbackCopy(tsv));
+      } else {
+        fallbackCopy(tsv);
+      }
+    }
+
+    function fallbackCopy(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); batchStatus.value = '✅ 已复制（兼容模式）'; }
+      catch (e) { batchStatus.value = '❌ 复制失败，请手动选择'; }
+      document.body.removeChild(ta);
+    }
+
+    // 导出 Excel（SheetJS）
+    function exportBatchExcel() {
+      const gv = parseFloat(g.value) || 9.80665;
+      const rows = parsePaste(pasteText.value).map(r => {
+        const c = calcOne(r.trim, r.heel, r.ax, r.ay, r.az, gv);
+        return { trim: r.trim, heel: r.heel, ax: r.ax, ay: r.ay, az: r.az, ...c };
+      });
+      if (!rows.length) { batchStatus.value = '⚠️ 无数据可导出'; return; }
+      const fmt4 = v => Math.round(v * 10000) / 10000;
+      const aoa = [['θt(deg)', 'ϕt(deg)', 'Ax(m/s2)', 'Ay(m/s2)', 'Az(m/s2)',
+        'Head_AX', 'Head_AY', 'Head_AZ', 'Beam_AX', 'Beam_AY', 'Beam_AZ']];
+      for (const r of rows) {
+        aoa.push([r.trim, r.heel, r.ax, r.ay, r.az,
+          fmt4(r.hax), fmt4(r.hay), fmt4(r.haz), fmt4(r.bax), fmt4(r.bay), fmt4(r.baz)]);
+      }
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = [{wch:8},{wch:8},{wch:10},{wch:10},{wch:10},{wch:9},{wch:9},{wch:9},{wch:9},{wch:9},{wch:9}];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, '加速度计算');
+      try {
+        XLSX.writeFile(wb, '加速度计算-纵横倾.xlsx');
+        batchStatus.value = `✅ 已导出 ${rows.length} 条结果`;
+      } catch (e) {
+        batchStatus.value = '❌ 导出失败';
+      }
+    }
+
+    function fmt(v) {
+      if (v === undefined || v === null || isNaN(v)) return '—';
+      const abs = Math.abs(v);
+      if (abs >= 1e6 || (abs > 0 && abs < 1e-4)) return v.toExponential(4);
+      return String(Math.round(v * 10000) / 10000);
+    }
+
+    function getInputState() {
+      return { trim: trim.value, heel: heel.value, ax: ax.value, ay: ay.value, az: az.value, g: g.value };
+    }
+
+    // MCGG 历史协议
+    window.addEventListener('message', function (e) {
+      if (!e.data || !e.data.type) return;
+      if (e.data.type === 'MCGG_GET_STATE') {
+        try {
+          e.source.postMessage({
+            type: 'MCGG_STATE_DATA',
+            data: {
+              input: getInputState(),
+              summary: 'θt=' + trim.value + '° ϕt=' + heel.value + '° HeadAX=' + fmt(hs.ax) + ' BeamAY=' + fmt(bs.ay),
+              label: '手动保存'
+            }
+          }, '*');
+        } catch (e2) {}
+      } else if (e.data.type === 'MCGG_LOAD_HISTORY' || e.data.type === 'MCGG_LOAD_CACHE') {
+        const inp = (e.data.data && e.data.data.input) || e.data.data || {};
+        if (inp.trim !== undefined) trim.value = inp.trim;
+        if (inp.heel !== undefined) heel.value = inp.heel;
+        if (inp.ax !== undefined) ax.value = inp.ax;
+        if (inp.ay !== undefined) ay.value = inp.ay;
+        if (inp.az !== undefined) az.value = inp.az;
+        if (inp.g !== undefined) g.value = inp.g;
+        calc();
+      }
+    });
+
+    calc();
+
+    // 粘贴内容变化 → 自动批量计算
+    watch(pasteText, function () { calcBatch(); });
+
+    return { tab, trim, heel, ax, ay, az, g, hs, bs, calc, fmt,
+             pasteText, batchRows, batchStatus, calcBatch, copyBatchToExcel, exportBatchExcel, openDia, closeDia };
+  }
+}).mount('#app');
+</script>
+</body>
+</html>

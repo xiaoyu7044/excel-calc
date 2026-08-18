@@ -1,0 +1,20 @@
+{
+  "tool_key": "accel-trim-heel",
+  "name": "加速度计算-纵横倾",
+  "version": "1.1.0",
+  "description": "基于纵倾角/横倾角与基础加速度的组合加速度计算（Head Sea / Beam Seas 工况）",
+  "description_tooltip": "输入纵倾角 θt、横倾角 ϕt 和基础加速度 Ax/Ay/Az，自动计算 Head Sea（迎浪）与 Beam Seas（横浪）工况下的组合加速度分量",
+  "category": "基础",
+  "entry_type": "iframe",
+  "entry_point": "index.html",
+  "icon": "📐",
+  "keywords": ["加速度", "纵倾", "横倾", "Head Sea", "Beam Seas", "组合加速度", "海工"],
+  "status_label": "已就绪",
+  "status_tag": "green",
+  "sort_order": 30,
+  "self_contained": true,
+  "has_history": true,
+  "warning": "计算结果仅供参考，需工程师复核",
+  "footnote": "功能持续完善中",
+  "created_by": "HSE-Studio"
+}
