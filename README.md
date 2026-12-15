@@ -1,0 +1,100 @@
+# ExcelCalc
+
+Windows 任务栏上的算式条 + 随手可开的表格面板。  
+A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
+
+- 项目主页 / Homepage: <https://mc.mcgg.cc/software>
+- 下载 / Download: [ExcelCalc-v4.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest) / <https://mc.mcgg.cc/software>
+- 许可证 / License: [MIT](LICENSE)
+
+## 功能特性
+
+### 任务栏算式条（纯 Win32，常驻不占内存）
+
+- 贴在任务栏上：Win11 放在开始按钮左侧，Win10 嵌在通知区左侧；找不到任务栏时退回贴底的 AppBar
+- 跟随系统深浅色主题与强调色（任务栏、输入框、面板同步换色）
+- 输入算式回车即算，结果自动复制到剪贴板
+- 支持 `+ - * / % ^ ( )`、`sqrt sin cos tan sind cosd tand asin acos atan abs ln log log10 exp floor ceil round`、`pi`、`e`
+- 兼容中文输入法打出的全角符号：`× ÷ ％ ＾` 与全角括号/数字/小数点自动按半角算式计算
+- 左侧拖动点可把底栏拖到任意屏幕，松手吸附到该屏任务栏；位置按显示器保存，重启后恢复，并按目标屏 DPI 重算尺寸
+- 开机启动（托盘右键菜单）、托盘图标左键开合面板
+
+### 表格面板（WebView2 + Luckysheet）
+
+- 点任务栏上的表格按钮 / 结果区 / 托盘图标弹出，点外部或按 Esc 收起
+- 底栏输入的算式或数字会实时同步到表格当前选中的单元格（`=` 开头按公式写入）
+- **新建**：清空当前表格，回到空白工作表（有内容时先确认）
+- **打开 Excel**：支持 `.xlsx / .xlsm / .xls / .csv`，导入多工作表、公式、数值、合并单元格、列宽行高、数字/日期格式（上限 5000 行 × 200 列、20 MB）
+- **保存 Excel**：把当前工作表导出为 `.xlsx`（公式、格式、列宽行高、合并单元格）
+- 公式场景自动把全角符号转半角（字符串字面量内保持原样），普通文本不改写；支持中文输入法组合输入
+- 面板隐藏后闲置 5 分钟自动释放 WebView2 内存
+
+## 运行要求
+
+- Windows 10 / 11（x64）
+- WebView2 Runtime（Win11 自带；Win10 如未安装请到微软官网安装 Evergreen Runtime）
+
+## 安装使用
+
+1. 解压发布包 `ExcelCalc-v4.zip`
+2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
+3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
+
+## 从源码构建
+
+在 Linux 上交叉编译（需要 `mingw-w64` 与 `zip`）：
+
+```bash
+bash build_v4.sh
+```
+
+或手动编译：
+
+```bash
+x86_64-w64-mingw32-windres wv2/icon.rc -O coff -o wv2/icon_res.o
+x86_64-w64-mingw32-gcc -O2 -mwindows -D_WIN32_WINNT=0x0A00 \
+  -I wv2/sdk/build/native/include -o ExcelCalc.exe wv2/host.c wv2/icon_res.o \
+  -lgdi32 -luser32 -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -lcomdlg32 -lm -static
+```
+
+产物：`ExcelCalc.exe`，需与 `WebView2Loader.dll` 和 `app/` 一起分发。
+
+## 目录结构
+
+```
+wv2/
+  host.c              Win32 + WebView2 宿主（单文件 C）
+  app/                界面资源（Luckysheet、SheetJS 本地化，无 CDN）
+  ExcelCalc.ico       图标
+  sdk/                WebView2 SDK 头文件与 Loader
+build_v4.sh           构建脚本
+dist/ExcelCalc-v4.zip 发布包
+```
+
+更详细的实现说明见 `wv2/` 内的 `源码说明.txt`（打包在源码发布物中）。
+
+## 第三方组件
+
+| 组件 | 用途 | 许可 |
+|------|------|------|
+| [Luckysheet](https://github.com/mengshukeji/Luckysheet) | 表格网格界面 | MIT |
+| [SheetJS Community Edition](https://sheetjs.com/) | 读写 `.xlsx` | Apache-2.0 |
+| [jQuery](https://jquery.com/) | Luckysheet 依赖 | MIT |
+| Microsoft Edge WebView2 SDK | 内嵌浏览器 | 微软软件许可条款 |
+| Microsoft YaHei | 界面字体（系统自带） | - |
+
+## 许可
+
+本项目以 [MIT License](LICENSE) 开源。
+
+---
+
+## English
+
+ExcelCalc is a lightweight Windows utility consisting of:
+
+- A native Win32 formula bar docked to the taskbar (Win11: left of Start button, Win10: left of the notification area, AppBar fallback). Type an expression, press Enter, result is copied. Follows system light/dark theme and accent color. Drag the grip to move it to another monitor.
+- A spreadsheet panel rendered by WebView2 + Luckysheet. Synced with the bar input, supports New / Open Excel (`.xlsx/.xlsm/.xls/.csv`, multi-sheet, formulas, merges, column widths, row heights) and Save as Excel.
+- Full-width punctuation typed with a Chinese IME is normalized to half-width in formula contexts; IME composition input in cells is supported.
+
+Requires Windows 10/11 x64 and WebView2 Runtime. Build with `bash build_v4.sh` using mingw-w64. Licensed under MIT.
