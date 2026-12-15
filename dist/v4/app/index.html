@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Excel 计算器</title>
-<!-- Luckysheet 样式 -->
+<!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
 <link rel="stylesheet" href="plugins/plugins.css">
@@ -11,40 +11,86 @@
 <style>
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
   #luckysheet { margin: 0; padding: 0; position: absolute; width: 100%; height: 100%; left: 0; top: 0; }
+  #err { display: none; padding: 24px; font: 14px "Microsoft YaHei", sans-serif; color: #c0392b; }
 </style>
 </head>
 <body>
 <div id="luckysheet"></div>
+<div id="err"></div>
 
 <script src="jquery.min.js"></script>
-<script src="xlsx.full.min.js"></script>
 <script src="luckysheet.umd.js"></script>
 <script src="plugins/js/plugin.js"></script>
 <script>
-  $(function () {
-    // 初始化一个空白工作簿（100 行 × 26 列，与 Excel 一致 A-Z）
+(function () {
+  var LS_KEY = 'excelcalc_sheet_v1';
+
+  function defaultData() {
+    // 空白工作簿：100 行 × 26 列（与 Excel 一致 A-Z）
+    return [{ name: 'Sheet1', row: 100, column: 26, celldata: [] }];
+  }
+
+  function restore() {
+    try {
+      var raw = localStorage.getItem(LS_KEY);
+      if (!raw) return null;
+      var d = JSON.parse(raw);
+      if (Array.isArray(d) && d.length && d[0] && Array.isArray(d[0].celldata)) return d;
+    } catch (e) {}
+    return null;
+  }
+
+  var lastJson = '';
+  function save() {
+    try {
+      if (!window.luckysheet || !luckysheet.getAllSheets) return;
+      var s = JSON.stringify(luckysheet.getAllSheets());
+      if (s && s !== lastJson) {
+        localStorage.setItem(LS_KEY, s);
+        lastJson = s;
+      }
+    } catch (e) {}
+  }
+
+  function create(data) {
     luckysheet.create({
       container: 'luckysheet',
       lang: 'zh',
       title: 'Excel 计算器',
-      allowEdit: true,           // 允许编辑
-      forceCalculation: true,    // 强制计算（公式）
-      showtoolbar: true,         // 工具栏
-      showinfobar: true,         // 名称框/公式栏
-      showsheetbar: true,        // 底部 sheet 栏
+      allowEdit: true,
+      forceCalculation: true,
+      showtoolbar: true,
+      showinfobar: true,
+      showsheetbar: true,
       enableAddRow: true,
       enableAddBackTop: true,
       userInfo: '',
-      row: 100,                  // 100 行
-      column: 26,                // 26 列 A-Z
-      data: [{
-        name: 'Sheet1',
-        row: 100,
-        column: 26,
-        celldata: []
-      }]
+      data: data
     });
+  }
+
+  window.addEventListener('beforeunload', save);
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') save();
   });
+
+  try {
+    var saved = restore();
+    try {
+      create(saved || defaultData());
+    } catch (e1) {
+      // 存档损坏时丢弃存档，回到空白表
+      try { localStorage.removeItem(LS_KEY); } catch (e2) {}
+      create(defaultData());
+    }
+    // 每 2 秒检查一次变更并自动保存（关闭/隐藏窗口时再存一次）
+    setInterval(save, 2000);
+  } catch (e) {
+    var el = document.getElementById('err');
+    el.style.display = 'block';
+    el.textContent = '加载失败：' + (e && e.message ? e.message : e);
+  }
+})();
 </script>
 </body>
 </html>
