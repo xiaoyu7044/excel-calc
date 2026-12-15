@@ -109,6 +109,42 @@
   window.__setTheme = function (dark, accent) { applyTheme(!!dark, accent); };
   if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) applyTheme(true, null);
 
+  /* ---------- 全角符号规范化（只在公式场景：以 = 或 ＝ 开头） ---------- */
+  var FW_MAP = {
+    '＝': '=', '＋': '+', '－': '-', '−': '-', '×': '*', '÷': '/', '＊': '*', '／': '/',
+    '（': '(', '）': ')', '，': ',', '；': ';', '：': ':', '％': '%', '＾': '^',
+    '＆': '&', '！': '!', '＞': '>', '＜': '<', '［': '[', '］': ']', '｛': '{', '｝': '}',
+    '。': '.', '．': '.', '“': '"', '”': '"', '‘': "'", '’': "'", '　': ' ', '、': ','
+  };
+  function fwToHalf(ch) {
+    var code = ch.charCodeAt(0);
+    if ((code >= 0xFF10 && code <= 0xFF19) || (code >= 0xFF21 && code <= 0xFF3A) || (code >= 0xFF41 && code <= 0xFF5A))
+      return String.fromCharCode(code - 0xFEE0);
+    return FW_MAP[ch] || ch;
+  }
+  function xlNormFormula(text) {
+    if (typeof text !== 'string' || !text) return text;
+    var first = text.charAt(0);
+    if (first !== '=' && first !== '＝') return text;
+    var out = '', quote = '';
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (quote) {
+        // 公式字符串字面量里的内容保持原样，只把全角引号当成结束引号
+        if (ch === quote) { quote = ''; out += ch; }
+        else if (quote === '"' && ch === '”') { quote = ''; out += '"'; }
+        else if (quote === "'" && ch === '’') { quote = ''; out += "'"; }
+        else out += ch;
+        continue;
+      }
+      var h = fwToHalf(ch);
+      if (h === '"' || h === "'") { quote = h; out += h; continue; }
+      out += h;
+    }
+    return out;
+  }
+  window.__xlNormFormula = xlNormFormula;
+
   /* ---------- 状态条 ---------- */
   var statusEl = document.getElementById('status');
   function setStatus(text, isErr) {
@@ -547,12 +583,91 @@
       var range = luckysheet.getRange();
       if (!range || !range.length || !range[0].row || !range[0].column) return false;
       var r = range[0].row[0], c = range[0].column[0];
-      luckysheet.setCellValue(r, c, text === undefined || text === null ? '' : String(text));
+      var val = text === undefined || text === null ? '' : String(text);
+      val = xlNormFormula(val);
+      luckysheet.setCellValue(r, c, val);
       return true;
     } catch (e) {
       return false;
     }
   };
+
+  /* ---------- 中文输入法（IME）支持 ----------
+   * Luckysheet 的 keydown 处理把 keyCode 229(Process) 当成普通字符，还会在 1ms 后重写
+   * 编辑框 innerHTML，把中文组合输入直接打断。这里在捕获阶段拦住组合期间的事件，
+   * 并在「选中单元格直接打字」时先把编辑框打开并聚焦，让组合输入落进编辑器。 */
+  var imeComposing = false;
+  function isOurEditable(t) {
+    if (!t || t.nodeType !== 1) return false;
+    if (t.id === 'luckysheet-rich-text-editor') return true;
+    return !!(t.closest && t.closest('#luckysheet-input-box'));
+  }
+  function isForeignEditable(t) {
+    if (!t || t.nodeType !== 1) return false;
+    var tag = t.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (t.isContentEditable && !isOurEditable(t)) return true;
+    return false;
+  }
+  function lsInputBoxEditing() {
+    var box = document.getElementById('luckysheet-input-box');
+    if (!box) return false;
+    var top = parseInt(window.getComputedStyle(box).top, 10);
+    return !isNaN(top) && top > 0;
+  }
+  function startCellEditForIME() {
+    var $ = window.jQuery;
+    var cont = document.getElementById('luckysheet');
+    if (!$ || !cont || !window.luckysheet) return false;
+    try {
+      // 用 Luckysheet 自己的 F2 入口打开当前单元格编辑框（会记录 luckysheetCellUpdate、定位输入框）
+      var ev = $.Event('keydown');
+      ev.keyCode = 113;
+      ev.which = 113;
+      $(cont).trigger(ev);
+      var ed = document.getElementById('luckysheet-rich-text-editor');
+      if (!ed) return false;
+      ed.innerHTML = '<br>'; // 直接打字：替换单元格原内容
+      ed.focus();
+      try {
+        var r = document.createRange();
+        r.selectNodeContents(ed);
+        r.collapse(false);
+        var sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r);
+      } catch (e2) {}
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  document.addEventListener('keydown', function (e) {
+    if (!window.luckysheet) return;
+    var kc = e.keyCode || e.which || 0;
+    var composing = e.isComposing || kc === 229 || (imeComposing && kc !== 13 && kc !== 27);
+    if (!composing) return;
+    var t = e.target;
+    if (isForeignEditable(t)) return; // 其它输入框（改名、查找等）照常用 IME
+    if (!isOurEditable(t) && !lsInputBoxEditing()) {
+      if (!startCellEditForIME()) return;
+    }
+    // 拦掉 Luckysheet 的 keydown（不改 default，组合输入本身要正常进行）
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  }, true);
+  document.addEventListener('compositionstart', function (e) {
+    if (isForeignEditable(e.target)) return;
+    if (isOurEditable(e.target)) { imeComposing = true; return; }
+    if (!lsInputBoxEditing()) startCellEditForIME();
+    imeComposing = true;
+  }, true);
+  document.addEventListener('compositionend', function () {
+    imeComposing = false;
+  }, true);
+  document.addEventListener('focusout', function (e) {
+    if (isOurEditable(e.target)) imeComposing = false;
+  }, true);
 
   /* ---------- 宿主联动：主题同步 / 尺寸变化重排 ---------- */
   if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {

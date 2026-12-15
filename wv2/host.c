@@ -70,14 +70,18 @@ static Theme g_theme;
 static HBRUSH g_br_bar, g_br_edit;
 
 /* 底边栏各区域宽度（96dpi） */
-#define TBL_W 30
-#define RES_W 110
-#define COPY_W 52
-#define MENU_W 30
+#define GRIP_W 14      /* 左侧拖动点：按住可把底栏拖到任意屏幕 */
+#define TBL_W 32
+#define RES_W 100
+#define COPY_W 56
+#define MENU_W 34
 #define BAR_W 560      /* 嵌入/覆盖任务栏时的逻辑宽度 */
 #define MIN_BAR_W 280  /* 再窄就让位改走 AppBar，避免各区块叠在一起 */
-#define EDIT_MIN_W 60  /* 输入框最小宽，不够时先压结果区 */
-#define RES_MIN_W 70   /* 结果区最小宽 */
+#define EDIT_MIN_W 60  /* 输入框最小宽（极限情况） */
+#define EDIT_KEEP_W 160 /* 变窄时先压结果区，保住输入框至少这么宽 */
+#define RES_MIN_W 60   /* 结果区最小宽 */
+#define UI_FONT_PX 15  /* 底栏文字/输入框字号（96dpi） */
+#define CFG_KEY L"Software\\ExcelCalc"
 
 /* ---------------- 全局 ---------------- */
 static HINSTANCE g_hinst;
@@ -105,6 +109,15 @@ static wchar_t g_pend_name[128] = L"";
 static int g_timer_div = 0;
 static int g_sync_dirty = 0;   /* 底栏输入有未推给表格的内容 */
 static int g_sync_timer_on = 0;
+static HFONT g_font_ui = NULL;      /* 底栏统一字体（随 DPI 重建） */
+static int g_hit_grip = 0;
+static int g_drag_pending = 0;      /* 按住拖动点，尚未移动 */
+static int g_drag_active = 0;       /* 正在拖动底栏 */
+static POINT g_drag_off;            /* 光标相对底栏左上角的偏移 */
+static POINT g_drag_start;
+static wchar_t g_mon_device[64] = L""; /* 目标屏幕设备名（空 = 主屏） */
+static HMONITOR g_target_mon = NULL;
+static HMODULE g_shcore = NULL;
 
 /* WebView2 */
 typedef HRESULT (STDMETHODCALLTYPE *CreateEnvFn)(
@@ -356,14 +369,21 @@ static int eval_expression(const wchar_t *in, double *out) {
     int n = 0;
     for (const wchar_t *s = in; *s && n < 510; s++) {
         wchar_t c = *s;
-        if (c == L'\u00d7' || c == L'\u2217') c = L'*';
-        else if (c == L'\u00f7') c = L'/';
+        if (c == L'\u00d7' || c == L'\u2217' || c == L'\uff0a') c = L'*';
+        else if (c == L'\u00f7' || c == L'\uff0f') c = L'/';
         else if (c == L'\uff08') c = L'(';
         else if (c == L'\uff09') c = L')';
         else if (c == L'\uff0b') c = L'+';
         else if (c == L'\uff0d' || c == L'\u2212') c = L'-';
         else if (c == L'\u3000') c = L' ';
-        else if (c == L'=') continue;
+        else if (c == L'\uff05') c = L'%';
+        else if (c == L'\uff3e') c = L'^';
+        else if (c == L'\uff0e') c = L'.';
+        else if (c == L'\uff0c') c = L',';
+        else if (c >= L'\uff10' && c <= L'\uff19') c = (wchar_t)(c - 0xfee0);
+        else if (c >= L'\uff21' && c <= L'\uff3a') c = (wchar_t)(c - 0xfee0);
+        else if (c >= L'\uff41' && c <= L'\uff5a') c = (wchar_t)(c - 0xfee0);
+        else if (c == L'=' || c == L'\uff1d') continue;
         buf[n++] = c;
     }
     buf[n] = 0;
@@ -956,16 +976,119 @@ static void copy_to_clipboard(HWND h, const wchar_t *s) {
     CloseClipboard();
 }
 
+/* ==================== 多屏：目标屏 / DPI / 配置 ==================== */
+typedef HRESULT (WINAPI *GetDpiForMonitorFn)(HMONITOR, int, UINT *, UINT *);
+
+static void ui_fonts_update(void) {
+    if (g_font_ui) { DeleteObject(g_font_ui); g_font_ui = NULL; }
+    g_font_ui = CreateFontW(-DP(UI_FONT_PX), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                            0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei");
+    if (g_edit) SendMessageW(g_edit, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
+    if (g_result) SendMessageW(g_result, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
+    if (g_bar) InvalidateRect(g_bar, NULL, FALSE);
+}
+
+static int monitor_dpi(HMONITOR mon) {
+    if (!mon) return g_dpi;
+    if (!g_shcore) g_shcore = LoadLibraryW(L"shcore.dll");
+    if (g_shcore) {
+        GetDpiForMonitorFn f = (GetDpiForMonitorFn)(void *)GetProcAddress(g_shcore, "GetDpiForMonitor");
+        UINT x = 96, y = 96;
+        if (f && SUCCEEDED(f(mon, 0, &x, &y)) && x >= 96) return (int)x;
+    }
+    return g_dpi;
+}
+
+typedef struct { const wchar_t *dev; HMONITOR hit; } MonFind;
+static BOOL CALLBACK mon_enum_proc(HMONITOR mon, HDC dc, LPRECT r, LPARAM lp) {
+    (void)dc; (void)r;
+    MonFind *f = (MonFind *)lp;
+    MONITORINFOEXW mi;
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, (MONITORINFO *)&mi) && !wcscmp(mi.szDevice, f->dev)) {
+        f->hit = mon;
+        return FALSE;
+    }
+    return TRUE;
+}
+static HMONITOR monitor_by_device(const wchar_t *dev) {
+    if (!dev || !dev[0]) return NULL;
+    MonFind f;
+    f.dev = dev;
+    f.hit = NULL;
+    EnumDisplayMonitors(NULL, NULL, mon_enum_proc, (LPARAM)&f);
+    return f.hit;
+}
+
+static void cfg_save_monitor(const wchar_t *dev) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS)
+        return;
+    if (dev && dev[0])
+        RegSetValueExW(k, L"Monitor", 0, REG_SZ, (const BYTE *)dev, (DWORD)((wcslen(dev) + 1) * sizeof(wchar_t)));
+    else
+        RegDeleteValueW(k, L"Monitor");
+    RegCloseKey(k);
+}
+
+static void cfg_load_monitor(void) {
+    HKEY k;
+    g_mon_device[0] = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, KEY_READ, &k) != ERROR_SUCCESS) return;
+    DWORD type = 0, sz = sizeof(g_mon_device);
+    if (RegQueryValueExW(k, L"Monitor", NULL, &type, (BYTE *)g_mon_device, &sz) != ERROR_SUCCESS || type != REG_SZ)
+        g_mon_device[0] = 0;
+    g_mon_device[63] = 0;
+    RegCloseKey(k);
+}
+
+static void refresh_target_monitor(void) {
+    HMONITOR m = monitor_by_device(g_mon_device);
+    if (!m) {
+        POINT o = { 0, 0 };
+        m = MonitorFromPoint(o, MONITOR_DEFAULTTOPRIMARY);
+    }
+    g_target_mon = m;
+    int d = monitor_dpi(m);
+    if (d >= 96 && d != g_dpi) {
+        g_dpi = d;
+        ui_fonts_update();
+    }
+}
+
+/* 目标屏上的任务栏（主屏是 Shell_TrayWnd，副屏是 Shell_SecondaryTrayWnd） */
+typedef struct { HMONITOR mon; HWND hit; } TbFind;
+static BOOL CALLBACK tb_enum_proc(HWND h, LPARAM lp) {
+    TbFind *f = (TbFind *)lp;
+    wchar_t cls[64];
+    if (!GetClassNameW(h, cls, 64)) return TRUE;
+    if (wcscmp(cls, L"Shell_TrayWnd") && wcscmp(cls, L"Shell_SecondaryTrayWnd")) return TRUE;
+    if (MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == f->mon) {
+        f->hit = h;
+        return FALSE;
+    }
+    return TRUE;
+}
+static HWND taskbar_for_monitor(HMONITOR mon) {
+    if (!mon) return NULL;
+    TbFind f;
+    f.mon = mon;
+    f.hit = NULL;
+    EnumWindows(tb_enum_proc, (LPARAM)&f);
+    return f.hit;
+}
+
 /* ==================== 底边栏（AppBar） ==================== */
 /* 宽度不够时优先保输入框（至少 EDIT_MIN_W），把结果区压窄；两处尺寸都由这里算，绘制/布局/点击共用 */
 static void bar_geom(int w, int *tbl_x, int *edit_x, int *edit_w, int *res_x, int *res_w) {
-    *tbl_x = DP(4);
+    *tbl_x = DP(4) + DP(GRIP_W) + DP(2);
     *edit_x = *tbl_x + DP(TBL_W) + DP(4);
     int copy_x = w - DP(MENU_W) - DP(COPY_W);
     int rw = DP(RES_W);
     int ew = copy_x - DP(4) - rw - DP(6) - *edit_x;
-    if (ew < DP(EDIT_MIN_W)) {
-        rw -= DP(EDIT_MIN_W) - ew;
+    if (ew < DP(EDIT_KEEP_W)) {
+        /* 先压结果区，保住输入框；结果区压到下限后再让输入框缩小 */
+        rw -= DP(EDIT_KEEP_W) - ew;
         if (rw < DP(RES_MIN_W)) rw = DP(RES_MIN_W);
         ew = copy_x - DP(4) - rw - DP(6) - *edit_x;
         if (ew < 0) ew = 0;
@@ -977,9 +1100,11 @@ static void bar_geom(int w, int *tbl_x, int *edit_x, int *edit_w, int *res_x, in
 
 /* 悬停命中：1=表格 2=复制 3=菜单 0=其它 */
 static int bar_hit_button(int w, int x) {
+    if (x >= DP(4) && x < DP(4) + DP(GRIP_W)) return 4;
     if (x >= w - DP(MENU_W)) return 3;
     if (x >= w - DP(MENU_W) - DP(COPY_W)) return 2;
-    if (x >= DP(4) && x < DP(4) + DP(TBL_W)) return 1;
+    int tbl_x = DP(4) + DP(GRIP_W) + DP(2);
+    if (x >= tbl_x && x < tbl_x + DP(TBL_W)) return 1;
     return 0;
 }
 
@@ -1013,7 +1138,7 @@ static void bar_round_region(void) {
 /* AppBar：贴住主屏底边（任务栏那一侧），Windows 会自动把它排在任务栏上方并让出工作区 */
 static void appbar_dock(HWND hwnd) {
     POINT origin = { 0, 0 };
-    HMONITOR mon = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+    HMONITOR mon = g_target_mon ? g_target_mon : MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi;
     mi.cbSize = sizeof(mi);
     if (!GetMonitorInfoW(mon, &mi)) return;
@@ -1038,8 +1163,7 @@ static void appbar_dock(HWND hwnd) {
 
 /* 嵌入任务栏：把底边栏变成 Shell_TrayWnd 的子窗口，贴在通知区左侧（TrafficMonitor 同款做法）。
  * 返回 1 成功（g_embedded=1），0 失败（调用方退回 AppBar）。 */
-static int taskbar_try_embed(HWND hwnd) {
-    HWND tb = FindWindowW(L"Shell_TrayWnd", NULL);
+static int taskbar_try_embed(HWND hwnd, HWND tb) {
     if (!tb) return 0;
     RECT tr;
     if (!GetWindowRect(tb, &tr)) return 0;
@@ -1137,6 +1261,7 @@ static int foreground_is_fullscreen(void) {
     RECT r;
     if (!GetWindowRect(fg, &r)) return 0;
     HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    if (g_target_mon && mon != g_target_mon) return 0; /* 别的屏幕上的全屏程序不影响本屏底栏 */
     MONITORINFO mi;
     mi.cbSize = sizeof(mi);
     if (!GetMonitorInfoW(mon, &mi)) return 0;
@@ -1147,7 +1272,7 @@ static int foreground_is_fullscreen(void) {
 /* 每 300ms 跟着任务栏走：位置/显隐（任务栏自动隐藏）、全屏程序时让位 */
 static void overlay_update(void) {
     if (!g_overlay || !g_bar) return;
-    HWND tb = FindWindowW(L"Shell_TrayWnd", NULL);
+    HWND tb = taskbar_for_monitor(g_target_mon);
     RECT want;
     int want_show = 0;
     if (tb && overlay_rect(tb, &want)) {
@@ -1186,9 +1311,32 @@ static void overlay_update(void) {
 
 static void bar_attach(void) {
     if (!g_bar) return;
-    HWND tb = FindWindowW(L"Shell_TrayWnd", NULL);
+    /* 幂等：已挂在旧任务栏/旧 AppBar 上时先摘下来，再按当前目标屏重新挂 */
+    if (g_appbar_registered) {
+        APPBARDATA abd;
+        memset(&abd, 0, sizeof(abd));
+        abd.cbSize = sizeof(abd);
+        abd.hWnd = g_bar;
+        SHAppBarMessage(ABM_REMOVE, &abd);
+        g_appbar_registered = 0;
+    }
+    if (g_embedded) {
+        LONG_PTR st = GetWindowLongPtrW(g_bar, GWL_STYLE);
+        st = (st & ~WS_CHILD) | WS_POPUP;
+        SetWindowLongPtrW(g_bar, GWL_STYLE, st);
+        SetParent(g_bar, NULL);
+        g_embedded = 0;
+    }
+    LONG_PTR ex0 = GetWindowLongPtrW(g_bar, GWL_EXSTYLE);
+    if (ex0 & WS_EX_LAYERED) {
+        SetLayeredWindowAttributes(g_bar, 0, 255, LWA_ALPHA);
+        SetWindowLongPtrW(g_bar, GWL_EXSTYLE, ex0 & ~WS_EX_LAYERED);
+    }
+    g_overlay = 0;
+    g_taskbar = NULL;
+    HWND tb = taskbar_for_monitor(g_target_mon);
     if (tb) {
-        if (!taskbar_is_xaml(tb) && taskbar_try_embed(g_bar)) {
+        if (!taskbar_is_xaml(tb) && taskbar_try_embed(g_bar, tb)) {
             bar_round_region();
             return;
         }
@@ -1203,6 +1351,7 @@ static void bar_attach(void) {
             return;
         }
     }
+    /* 目标屏没有任务栏（或竖排/放不下）：用该屏底边的 AppBar 兜底 */
     APPBARDATA abd;
     memset(&abd, 0, sizeof(abd));
     abd.cbSize = sizeof(abd);
@@ -1211,6 +1360,55 @@ static void bar_attach(void) {
     SHAppBarMessage(ABM_NEW, &abd);
     g_appbar_registered = 1;
     appbar_dock(g_bar);
+}
+
+/* ---- 拖动换屏：按住左侧拖动点，拖到哪块屏就挂到那块屏的任务栏 ---- */
+static void bar_detach_for_drag(void) {
+    if (!g_bar) return;
+    if (g_appbar_registered) {
+        APPBARDATA abd;
+        memset(&abd, 0, sizeof(abd));
+        abd.cbSize = sizeof(abd);
+        abd.hWnd = g_bar;
+        SHAppBarMessage(ABM_REMOVE, &abd);
+        g_appbar_registered = 0;
+    }
+    if (g_embedded) {
+        LONG_PTR st = GetWindowLongPtrW(g_bar, GWL_STYLE);
+        st = (st & ~WS_CHILD) | WS_POPUP;
+        SetWindowLongPtrW(g_bar, GWL_STYLE, st);
+        SetParent(g_bar, NULL);
+        g_embedded = 0;
+    }
+    g_overlay = 0;
+    g_taskbar = NULL;
+    SetWindowRgn(g_bar, NULL, TRUE);
+    /* 拖动中半透明，看得出脱离了任务栏 */
+    LONG_PTR ex = GetWindowLongPtrW(g_bar, GWL_EXSTYLE);
+    SetWindowLongPtrW(g_bar, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TOPMOST);
+    SetLayeredWindowAttributes(g_bar, 0, 205, LWA_ALPHA);
+    SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    InvalidateRect(g_bar, NULL, TRUE);
+}
+
+static void bar_drop(int moved) {
+    if (!g_bar || !moved) return;
+    POINT pt;
+    GetCursorPos(&pt);
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXW mi;
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, (MONITORINFO *)&mi)) {
+        wcsncpy(g_mon_device, mi.szDevice, 63);
+        g_mon_device[63] = 0;
+        cfg_save_monitor(g_mon_device);
+    }
+    LONG_PTR ex = GetWindowLongPtrW(g_bar, GWL_EXSTYLE);
+    SetWindowLongPtrW(g_bar, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+    refresh_target_monitor(); /* 同时切到目标屏的 DPI */
+    bar_attach();
+    if (g_panel_visible) panel_place();
 }
 
 static void bar_close(void) {
@@ -1311,9 +1509,27 @@ static void bar_paint(HDC dc, int w, int h) {
         RECT hr;
         if (g_hover == 1) { hr.left = tbl_x; hr.right = tbl_x + DP(TBL_W); }
         else if (g_hover == 2) { hr.left = copy_x; hr.right = copy_x + copy_w; }
+        else if (g_hover == 4) { hr.left = DP(4); hr.right = DP(4) + DP(GRIP_W); }
         else { hr.left = w - menu_w; hr.right = w; }
         hr.top = DP(5); hr.bottom = h - DP(5);
         fill_round(dc, &hr, g_theme.hover, DP(10), 0, 0);
+    }
+
+    /* 左侧拖动点：2 列 x 3 行 小圆点（按住可拖到别的屏幕的任务栏） */
+    {
+        HBRUSH gb = CreateSolidBrush(g_theme.muted);
+        int gcx = DP(4) + DP(GRIP_W) / 2;
+        int gcy = h / 2;
+        int dot = DP(2), step = DP(5);
+        int x0 = gcx - step / 2, y0 = gcy - step - dot / 2;
+        for (int c = 0; c < 2; c++) {
+            for (int r = 0; r < 3; r++) {
+                int dx = x0 + c * step, dy = y0 + r * step;
+                RECT dr = { dx, dy, dx + dot, dy + dot };
+                FillRect(dc, &dr, gb);
+            }
+        }
+        DeleteObject(gb);
     }
 
     /* 左侧「表格」按钮：3x3 网格图标，点击开合表格面板 */
@@ -1338,9 +1554,7 @@ static void bar_paint(HDC dc, int w, int h) {
         fill_round(dc, &ar, g_theme.accent, DP(3), 0, 0);
     }
 
-    HFONT f = CreateFontW(-DP(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                          0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei");
-    HGDIOBJ old = SelectObject(dc, f);
+    HGDIOBJ old = SelectObject(dc, g_font_ui ? g_font_ui : GetStockObject(DEFAULT_GUI_FONT));
 
     /* 复制按钮 */
     SetTextColor(dc, copied ? g_theme.ok : g_theme.text);
@@ -1354,7 +1568,6 @@ static void bar_paint(HDC dc, int w, int h) {
     DrawTextW(dc, L"\u2261", -1, &mr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(dc, old);
-    DeleteObject(f);
 
     /* 边框 */
     HPEN pen = CreatePen(PS_SOLID, 1, g_theme.border);
@@ -1377,6 +1590,7 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_result = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE,
                                    0, 0, 10, 10, hwnd, (HMENU)IDC_BAR_RESULT, g_hinst, NULL);
         SendMessageW(g_result, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        ui_fonts_update();
         return 0;
     }
     case WM_SIZE:
@@ -1404,6 +1618,21 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return (LRESULT)g_br_bar;
     }
     case WM_MOUSEMOVE: {
+        if (g_drag_pending || g_drag_active) {
+            POINT p;
+            GetCursorPos(&p);
+            if (!g_drag_active) {
+                if (abs(p.x - g_drag_start.x) > DP(4) || abs(p.y - g_drag_start.y) > DP(4)) {
+                    g_drag_active = 1;
+                    bar_detach_for_drag();
+                }
+            }
+            if (g_drag_active) {
+                SetWindowPos(hwnd, HWND_TOPMOST, p.x - g_drag_off.x, p.y - g_drag_off.y, 0, 0,
+                             SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            return 0;
+        }
         RECT rc;
         GetClientRect(hwnd, &rc);
         int hv = bar_hit_button(rc.right, GET_X_LPARAM(lp));
@@ -1436,6 +1665,18 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int tbl_x, edit_x, edit_w, res_x, res_w;
         bar_geom(rc.right, &tbl_x, &edit_x, &edit_w, &res_x, &res_w);
         int copy_x = rc.right - DP(MENU_W) - DP(COPY_W);
+        if (x >= DP(4) && x < DP(4) + DP(GRIP_W)) {
+            /* 按住拖动点：拖到别的屏幕即挂到那块屏的任务栏 */
+            g_drag_pending = 1;
+            g_drag_active = 0;
+            GetCursorPos(&g_drag_start);
+            RECT br;
+            GetWindowRect(hwnd, &br);
+            g_drag_off.x = g_drag_start.x - br.left;
+            g_drag_off.y = g_drag_start.y - br.top;
+            SetCapture(hwnd);
+            return 0;
+        }
         if (x >= rc.right - DP(MENU_W)) {
             show_menu();
         } else if (x >= copy_x) {
@@ -1449,6 +1690,34 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case WM_LBUTTONUP:
+        if (g_drag_pending || g_drag_active) {
+            int a = g_drag_active;
+            g_drag_pending = 0;
+            g_drag_active = 0;
+            ReleaseCapture();
+            if (a) bar_drop(1);
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        if (g_drag_pending || g_drag_active) {
+            int a = g_drag_active;
+            g_drag_pending = 0;
+            g_drag_active = 0;
+            bar_drop(a);
+        }
+        return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            POINT p;
+            GetCursorPos(&p);
+            ScreenToClient(hwnd, &p);
+            if (p.x >= DP(4) && p.x < DP(4) + DP(GRIP_W) && !g_drag_active) {
+                SetCursor(LoadCursorW(NULL, IDC_SIZEALL));
+                return TRUE;
+            }
+        }
+        break;
     case WM_COMMAND:
         if (LOWORD(wp) == IDC_BAR_EDIT && HIWORD(wp) == EN_CHANGE) sync_schedule();
         return 0;
@@ -1509,6 +1778,13 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DWMCOLORIZATIONCOLORCHANGED:
     case WM_THEMECHANGED:
         theme_refresh();
+        return 0;
+    case WM_DISPLAYCHANGE:
+        refresh_target_monitor(); /* 屏幕增删/分辨率变化：目标屏可能失效，回退主屏 */
+        if (g_bar && !g_drag_active) {
+            bar_attach();
+            if (g_panel_visible) panel_place();
+        }
         return 0;
     case WM_TIMER:
         if (wp == TIMER_SYNC) {
@@ -1725,11 +2001,13 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     enable_dpi_awareness();
     init_dpi();
     init_paths();
+    cfg_load_monitor();
 
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 1;
 
     theme_load();
     brushes_update();
+    refresh_target_monitor();
     g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
 
     WNDCLASSEXW wc = { 0 };
