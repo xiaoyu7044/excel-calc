@@ -1,11 +1,12 @@
 /*
- * host.c — Excel 计算器 v4（点击探出网格 + 可拖动底边栏 + 托盘常驻）
+ * host.c — Excel 计算器 v4（贴任务栏的算式条 + 点击探出网格 + 结果自动复制）
  *
  * 形态：
- *   - 底边栏：无边框小条，左侧圆点拖动，中间一行算式（回车即算），右侧 ≡ 菜单
- *   - 点击底边栏弹出/收起 380x520 的小网格窗口（Luckysheet，WebView2）
- *   - 网格隐藏后按设置闲置释放（默认 5 分钟），不占用 WebView2 内存
- *   - 托盘图标 + 设置窗口（宽度/面板尺寸/闲置释放/开机自启/重置位置）
+ *   - 底边栏：注册为 AppBar，贴在主屏任务栏正上方（整宽），随任务栏位置/尺寸变化
+ *   - 中间一行算式回车即算；结果自动复制到剪贴板，点结果/「复制」再复制
+ *   - 点击底边栏弹出/收起 380x520 小网格（Luckysheet，WebView2）
+ *   - 网格隐藏后闲置 5 分钟自动释放 WebView2，不占用内存
+ *   - 托盘图标 + 菜单（显示/隐藏表格、开机启动、退出）；单实例常驻
  *
  * 编译（Linux 交叉编译）：
  *   x86_64-w64-mingw32-gcc -O2 -mwindows -D_WIN32_WINNT=0x0A00 \
@@ -29,58 +30,48 @@
 #include "WebView2.h"
 
 /* ---------------- 常量 ---------------- */
-#define BAR_H 44
+#define BAR_H 40
+#define POP_W 380
+#define POP_H 520
+#define IDLE_RELEASE_MS (5 * 60 * 1000)
 #define IDC_BAR_EDIT 101
 #define IDC_BAR_RESULT 102
 
-#define IDC_BARW 2001
-#define IDC_POPW 2002
-#define IDC_POPH 2003
-#define IDC_IDLE 2004
-#define IDC_AUTO 2005
-#define IDC_RESET 2006
-
 #define IDM_TOGGLE 3001
-#define IDM_SETTINGS 3002
 #define IDM_AUTOSTART 3003
 #define IDM_EXIT 3004
 
 #define WM_TRAY (WM_APP + 1)
+#define WM_APPBAR (WM_APP + 2)
 #define TIMER_TICK 1
 
 /* 颜色 */
 #define CLR_BAR      RGB(22, 34, 52)
 #define CLR_BAR_EDIT RGB(32, 46, 68)
-#define CLR_GRIP     RGB(110, 132, 162)
 #define CLR_RESULT   RGB(120, 200, 255)
 #define CLR_BORDER   RGB(58, 78, 110)
+#define CLR_TEXT     RGB(200, 214, 235)
+#define CLR_OK       RGB(120, 230, 150)
+
+/* 底边栏各区域宽度（96dpi） */
+#define RES_W 150
+#define COPY_W 52
+#define MENU_W 30
 
 /* ---------------- 全局 ---------------- */
 static HINSTANCE g_hinst;
-static HWND g_bar, g_panel, g_settings;
+static HWND g_bar, g_panel;
 static HWND g_edit, g_result;
 static WNDPROC g_edit_old;
 static HBRUSH g_br_bar, g_br_edit;
 static int g_dpi = 96;
 static int g_panel_visible = 0;
-static int g_dragging = 0;
-static int g_drag_offx = 0, g_drag_offy = 0;
 static DWORD g_last_hide_tick = 0;
+static DWORD g_copied_tick = 0;
 static UINT g_taskbar_created = 0;
 static NOTIFYICONDATAW g_nid;
-
-/* 配置 */
-static struct {
-    int bar_x, bar_y;    /* -1,-1 = 默认（屏幕底部居中） */
-    int bar_w;           /* 底边栏宽度（96dpi 像素） */
-    int pop_w, pop_h;    /* 弹出面板尺寸 */
-    int idle_min;        /* 闲置释放 WebView2 的分钟数，0=不释放 */
-} g_cfg = { -1, -1, 340, 380, 520, 5 };
-
-static wchar_t g_data_dir[MAX_PATH * 2];
-static wchar_t g_exe[MAX_PATH * 2];
+static wchar_t g_last_result[96] = L"";
 static wchar_t g_page[MAX_PATH * 2];
-static wchar_t g_cfg_path[MAX_PATH * 2];
 
 /* WebView2 */
 typedef HRESULT (STDMETHODCALLTYPE *CreateEnvFn)(
@@ -98,8 +89,8 @@ static int g_webview_busy = 0;
 static void toggle_panel(void);
 static void hide_panel(void);
 static void show_menu(void);
-static void open_settings(void);
 static void panel_place(void);
+static void appbar_dock(HWND hwnd);
 void tray_add(void);
 
 static int DP(int v) { return MulDiv(v, g_dpi, 96); }
@@ -239,57 +230,17 @@ static int eval_expression(const wchar_t *in, double *out) {
 }
 /* ==== EXPR PARSER (END) ==== */
 
-/* ==================== 配置 / 路径 ==================== */
+/* ==================== 路径 / 自启 ==================== */
 static void init_paths(void) {
-    GetModuleFileNameW(NULL, g_exe, MAX_PATH * 2);
-    g_exe[MAX_PATH * 2 - 1] = 0;
+    wchar_t exe[MAX_PATH * 2];
+    GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
+    exe[MAX_PATH * 2 - 1] = 0;
     wchar_t dir[MAX_PATH * 2];
-    wcsncpy(dir, g_exe, MAX_PATH * 2 - 1);
+    wcsncpy(dir, exe, MAX_PATH * 2 - 1);
     dir[MAX_PATH * 2 - 1] = 0;
     wchar_t *slash = wcsrchr(dir, L'\\');
     if (slash) *(slash + 1) = 0;
     swprintf(g_page, MAX_PATH * 2, L"%lsapp\\index.html", dir);
-
-    wchar_t la[MAX_PATH] = { 0 };
-    if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH))
-        swprintf(g_data_dir, MAX_PATH * 2, L"%ls\\ExcelCalc", la);
-    else
-        swprintf(g_data_dir, MAX_PATH * 2, L"%ls", dir);
-    CreateDirectoryW(g_data_dir, NULL);
-    swprintf(g_cfg_path, MAX_PATH * 2, L"%ls\\config.ini", g_data_dir);
-}
-
-static void config_load(void) {
-    g_cfg.bar_x = GetPrivateProfileIntW(L"ui", L"bar_x", -1, g_cfg_path);
-    g_cfg.bar_y = GetPrivateProfileIntW(L"ui", L"bar_y", -1, g_cfg_path);
-    g_cfg.bar_w = GetPrivateProfileIntW(L"ui", L"bar_w", 340, g_cfg_path);
-    g_cfg.pop_w = GetPrivateProfileIntW(L"panel", L"w", 380, g_cfg_path);
-    g_cfg.pop_h = GetPrivateProfileIntW(L"panel", L"h", 520, g_cfg_path);
-    g_cfg.idle_min = GetPrivateProfileIntW(L"app", L"idle_min", 5, g_cfg_path);
-    if (g_cfg.bar_w < 220) g_cfg.bar_w = 220;
-    if (g_cfg.bar_w > 900) g_cfg.bar_w = 900;
-    if (g_cfg.pop_w < 300) g_cfg.pop_w = 300;
-    if (g_cfg.pop_w > 1200) g_cfg.pop_w = 1200;
-    if (g_cfg.pop_h < 360) g_cfg.pop_h = 360;
-    if (g_cfg.pop_h > 1000) g_cfg.pop_h = 1000;
-    if (g_cfg.idle_min < 0) g_cfg.idle_min = 0;
-    if (g_cfg.idle_min > 120) g_cfg.idle_min = 120;
-}
-
-static void config_save(void) {
-    wchar_t v[32];
-    swprintf(v, 32, L"%d", g_cfg.bar_x);
-    WritePrivateProfileStringW(L"ui", L"bar_x", v, g_cfg_path);
-    swprintf(v, 32, L"%d", g_cfg.bar_y);
-    WritePrivateProfileStringW(L"ui", L"bar_y", v, g_cfg_path);
-    swprintf(v, 32, L"%d", g_cfg.bar_w);
-    WritePrivateProfileStringW(L"ui", L"bar_w", v, g_cfg_path);
-    swprintf(v, 32, L"%d", g_cfg.pop_w);
-    WritePrivateProfileStringW(L"panel", L"w", v, g_cfg_path);
-    swprintf(v, 32, L"%d", g_cfg.pop_h);
-    WritePrivateProfileStringW(L"panel", L"h", v, g_cfg_path);
-    swprintf(v, 32, L"%d", g_cfg.idle_min);
-    WritePrivateProfileStringW(L"app", L"idle_min", v, g_cfg_path);
 }
 
 static int autostart_get(void) {
@@ -308,8 +259,10 @@ static void autostart_set(int on) {
                       0, KEY_SET_VALUE, &k) != ERROR_SUCCESS)
         return;
     if (on) {
+        wchar_t exe[MAX_PATH * 2];
+        GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
         wchar_t cmd[MAX_PATH * 2 + 4];
-        swprintf(cmd, MAX_PATH * 2 + 4, L"\"%ls\"", g_exe);
+        swprintf(cmd, MAX_PATH * 2 + 4, L"\"%ls\"", exe);
         RegSetValueExW(k, L"ExcelCalc", 0, REG_SZ, (const BYTE *)cmd,
                        (DWORD)((wcslen(cmd) + 1) * sizeof(wchar_t)));
     } else {
@@ -455,8 +408,18 @@ static int ensure_webview(void) {
         eh->refs = 1;
         eh->done = env_done;
         wchar_t udir[MAX_PATH * 2];
-        swprintf(udir, MAX_PATH * 2, L"%ls\\WebView2", g_data_dir);
-        CreateDirectoryW(udir, NULL);
+        wchar_t la[MAX_PATH] = { 0 };
+        if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)) {
+            swprintf(udir, MAX_PATH * 2, L"%ls\\ExcelCalc", la);
+            CreateDirectoryW(udir, NULL);
+            swprintf(udir, MAX_PATH * 2, L"%ls\\ExcelCalc\\WebView2", la);
+            CreateDirectoryW(udir, NULL);
+        } else {
+            swprintf(udir, MAX_PATH * 2, L"%ls", g_page);
+            wchar_t *sl = wcsrchr(udir, L'\\');
+            if (sl) sl[1] = 0;
+            wcsncat(udir, L"WebView2", MAX_PATH * 2 - wcslen(udir) - 1);
+        }
         HRESULT hr = g_create_env(NULL, udir, NULL,
                                   (ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *)eh);
         if (FAILED(hr)) {
@@ -508,46 +471,100 @@ out:
     return ok;
 }
 
-/* ==================== 底边栏 ==================== */
+/* ==================== 剪贴板 ==================== */
+static void copy_to_clipboard(HWND h, const wchar_t *s) {
+    if (!s || !s[0]) return;
+    if (!OpenClipboard(h)) return;
+    EmptyClipboard();
+    size_t bytes = (wcslen(s) + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (mem) {
+        void *p = GlobalLock(mem);
+        if (p) {
+            memcpy(p, s, bytes);
+            GlobalUnlock(mem);
+            if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+        } else {
+            GlobalFree(mem);
+        }
+    }
+    CloseClipboard();
+}
+
+/* ==================== 底边栏（AppBar） ==================== */
+static void bar_geom(int w, int *edit_x, int *edit_w, int *res_x) {
+    *edit_x = DP(8);
+    int res_w = DP(RES_W);
+    int copy_w = DP(COPY_W);
+    int menu_w = DP(MENU_W);
+    *res_x = w - menu_w - copy_w - DP(4) - res_w;
+    *edit_w = *res_x - DP(6) - *edit_x;
+    if (*edit_w < DP(80)) *edit_w = DP(80);
+}
+
 static void bar_layout(void) {
     if (!g_bar || !g_edit || !g_result) return;
     RECT rc;
     GetClientRect(g_bar, &rc);
     int w = rc.right, h = rc.bottom;
-    int x0 = DP(22);
-    int right_res = w - DP(32);
-    int res_w = DP(140);
-    int edit_w = right_res - res_w - DP(6) - x0;
-    if (edit_w < DP(60)) edit_w = DP(60);
-    MoveWindow(g_edit, x0, DP(8), edit_w, h - DP(16), TRUE);
-    MoveWindow(g_result, x0 + edit_w + DP(6), DP(8), res_w, h - DP(18), TRUE);
+    int edit_x, edit_w, res_x;
+    bar_geom(w, &edit_x, &edit_w, &res_x);
+    MoveWindow(g_edit, edit_x, DP(7), edit_w, h - DP(14), TRUE);
+    MoveWindow(g_result, res_x, DP(8), DP(RES_W), h - DP(16), TRUE);
 }
 
-static void bar_place(void) {
-    if (!g_bar) return;
-    int w = DP(g_cfg.bar_w), h = DP(BAR_H);
-    int x = g_cfg.bar_x, y = g_cfg.bar_y;
-    if (x < 0 || y < 0) {
-        RECT wa;
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-        x = wa.left + ((wa.right - wa.left) - w) / 2;
-        y = wa.bottom - h - DP(6);
-    }
-    SetWindowPos(g_bar, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
-    bar_layout();
+/* AppBar：贴住主屏底边（任务栏那一侧），Windows 会自动把它排在任务栏上方并让出工作区 */
+static void appbar_dock(HWND hwnd) {
+    POINT origin = { 0, 0 };
+    HMONITOR mon = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return;
+
+    APPBARDATA abd;
+    memset(&abd, 0, sizeof(abd));
+    abd.cbSize = sizeof(abd);
+    abd.hWnd = hwnd;
+    abd.uEdge = ABE_BOTTOM;
+    abd.rc.left = mi.rcMonitor.left;
+    abd.rc.right = mi.rcMonitor.right;
+    abd.rc.bottom = mi.rcMonitor.bottom;
+    abd.rc.top = abd.rc.bottom - DP(BAR_H);
+
+    SHAppBarMessage(ABM_QUERYPOS, &abd);
+    abd.rc.top = abd.rc.bottom - DP(BAR_H); /* 固定高度，贴在被任务栏让出的底边上方 */
+    SHAppBarMessage(ABM_SETPOS, &abd);
+
+    MoveWindow(hwnd, abd.rc.left, abd.rc.top,
+               abd.rc.right - abd.rc.left, abd.rc.bottom - abd.rc.top, TRUE);
+}
+
+static void do_copy(void) {
+    if (!g_last_result[0]) return;
+    copy_to_clipboard(g_bar, g_last_result);
+    g_copied_tick = GetTickCount();
+    InvalidateRect(g_bar, NULL, FALSE);
 }
 
 static void do_eval(void) {
     if (!g_edit || !g_result) return;
     wchar_t in[512];
     GetWindowTextW(g_edit, in, 512);
-    if (!in[0]) { SetWindowTextW(g_result, L""); return; }
+    if (!in[0]) {
+        g_last_result[0] = 0;
+        SetWindowTextW(g_result, L"");
+        return;
+    }
     double v;
     if (eval_expression(in, &v)) {
         wchar_t out[96];
         swprintf(out, 96, L"= %.10g", v);
         SetWindowTextW(g_result, out);
+        swprintf(g_last_result, 96, L"%.10g", v);
+        do_copy(); /* 回车即复制结果 */
+        SendMessageW(g_edit, EM_SETSEL, 0, -1); /* 选中算式，直接输入下一个数即替换 */
     } else {
+        g_last_result[0] = 0;
         SetWindowTextW(g_result, L"= \u9519\u8bef");
     }
 }
@@ -562,23 +579,31 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 static void bar_paint(HDC dc, int w, int h) {
     RECT rc = { 0, 0, w, h };
     FillRect(dc, &rc, g_br_bar);
-    /* 左侧拖动圆点 */
-    HBRUSH gb = CreateSolidBrush(CLR_GRIP);
-    for (int i = 0; i < 3; i++) {
-        RECT r = { DP(6), h / 2 - DP(10) + i * DP(8), DP(13), h / 2 - DP(7) + i * DP(8) };
-        FillRect(dc, &r, gb);
-    }
-    DeleteObject(gb);
-    /* 右侧 ≡ */
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(200, 214, 235));
-    HFONT f = CreateFontW(-DP(16), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+
+    HFONT f = CreateFontW(-DP(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                           0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei");
     HGDIOBJ old = SelectObject(dc, f);
-    RECT mr = { w - DP(30), 0, w, h };
+
+    int copy_w = DP(COPY_W);
+    int menu_w = DP(MENU_W);
+    int copy_x = w - menu_w - copy_w;
+    int copied = g_copied_tick && (GetTickCount() - g_copied_tick < 1200);
+
+    /* 复制按钮 */
+    SetTextColor(dc, copied ? CLR_OK : CLR_TEXT);
+    RECT cr = { copy_x, 0, copy_x + copy_w, h };
+    DrawTextW(dc, copied ? L"\u5df2\u590d\u5236" : L"\u590d\u5236", -1, &cr,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    /* 右侧 ≡ */
+    SetTextColor(dc, CLR_TEXT);
+    RECT mr = { w - menu_w, 0, w, h };
     DrawTextW(dc, L"\u2261", -1, &mr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
     SelectObject(dc, old);
     DeleteObject(f);
+
     /* 边框 */
     HPEN pen = CreatePen(PS_SOLID, 1, CLR_BORDER);
     HGDIOBJ oldpen = SelectObject(dc, pen);
@@ -590,12 +615,26 @@ static void bar_paint(HDC dc, int w, int h) {
 }
 
 static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_APPBAR) {
+        if (wp == ABN_POSCHANGED) {
+            appbar_dock(hwnd);
+            if (g_panel_visible) panel_place();
+        }
+        return 0;
+    }
     if (g_taskbar_created && msg == g_taskbar_created) {
         tray_add();
         return 0;
     }
     switch (msg) {
-    case WM_CREATE:
+    case WM_CREATE: {
+        APPBARDATA abd;
+        memset(&abd, 0, sizeof(abd));
+        abd.cbSize = sizeof(abd);
+        abd.hWnd = hwnd;
+        abd.uCallbackMessage = WM_APPBAR;
+        SHAppBarMessage(ABM_NEW, &abd);
+
         g_edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_LEFT,
                                  0, 0, 10, 10, hwnd, (HMENU)IDC_BAR_EDIT, g_hinst, NULL);
         SendMessageW(g_edit, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
@@ -604,6 +643,7 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                    0, 0, 10, 10, hwnd, (HMENU)IDC_BAR_RESULT, g_hinst, NULL);
         SendMessageW(g_result, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
         return 0;
+    }
     case WM_SIZE:
         bar_layout();
         return 0;
@@ -632,77 +672,48 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int x = GET_X_LPARAM(lp);
         RECT rc;
         GetClientRect(hwnd, &rc);
-        if (x < DP(16)) {
-            POINT pt;
-            RECT wr;
-            GetCursorPos(&pt);
-            GetWindowRect(hwnd, &wr);
-            g_drag_offx = pt.x - wr.left;
-            g_drag_offy = pt.y - wr.top;
-            g_dragging = 1;
-            SetCapture(hwnd);
-            return 0;
-        }
-        if (x >= rc.right - DP(30)) {
+        int edit_x, edit_w, res_x;
+        bar_geom(rc.right, &edit_x, &edit_w, &res_x);
+        int copy_x = rc.right - DP(MENU_W) - DP(COPY_W);
+        if (x >= rc.right - DP(MENU_W)) {
             show_menu();
-            return 0;
+        } else if (x >= copy_x) {
+            do_copy();
+        } else if (x >= res_x) {
+            do_copy(); /* 点结果也复制 */
+        } else {
+            toggle_panel(); /* 点底边栏空白处开合网格 */
         }
-        toggle_panel();
         return 0;
     }
-    case WM_MOUSEMOVE:
-        if (g_dragging && (wp & MK_LBUTTON)) {
-            POINT pt;
-            GetCursorPos(&pt);
-            SetWindowPos(hwnd, NULL, pt.x - g_drag_offx, pt.y - g_drag_offy, 0, 0,
-                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            if (g_panel_visible) panel_place();
-            return 0;
-        }
-        break;
-    case WM_LBUTTONUP:
-        if (g_dragging) {
-            g_dragging = 0;
-            ReleaseCapture();
-            RECT wr;
-            GetWindowRect(hwnd, &wr);
-            g_cfg.bar_x = wr.left;
-            g_cfg.bar_y = wr.top;
-            config_save();
-            if (g_panel_visible) panel_place();
-            return 0;
-        }
-        break;
-    case WM_CAPTURECHANGED:
-        if (g_dragging) {
-            /* 捕获被系统收回（如窗口移动后）：同样保存位置 */
-            g_dragging = 0;
-            RECT wr;
-            GetWindowRect(hwnd, &wr);
-            g_cfg.bar_x = wr.left;
-            g_cfg.bar_y = wr.top;
-            config_save();
-        }
-        return 0;
     case WM_TRAY:
         if (LOWORD(lp) == WM_LBUTTONUP) toggle_panel();
         else if (LOWORD(lp) == WM_RBUTTONUP) show_menu();
         return 0;
     case WM_TIMER:
         if (wp == TIMER_TICK) {
+            if (g_copied_tick && GetTickCount() - g_copied_tick >= 1200) {
+                g_copied_tick = 0;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
             if (g_panel_visible) {
                 HWND fg = GetForegroundWindow();
-                if (fg && fg != g_panel && fg != g_bar && fg != g_settings && !IsChild(g_panel, fg))
+                if (fg && fg != g_panel && fg != g_bar && !IsChild(g_panel, fg))
                     hide_panel();
-            } else if (g_controller && g_cfg.idle_min > 0 &&
-                       GetTickCount() - g_last_hide_tick >= (DWORD)g_cfg.idle_min * 60000) {
+            } else if (g_controller && g_last_hide_tick &&
+                       GetTickCount() - g_last_hide_tick >= (DWORD)IDLE_RELEASE_MS) {
                 release_webview();
             }
             return 0;
         }
         break;
-    case WM_DESTROY:
+    case WM_DESTROY: {
         KillTimer(hwnd, TIMER_TICK);
+        APPBARDATA abd;
+        memset(&abd, 0, sizeof(abd));
+        abd.cbSize = sizeof(abd);
+        abd.hWnd = hwnd;
+        SHAppBarMessage(ABM_REMOVE, &abd);
         if (g_nid.hWnd) {
             Shell_NotifyIconW(NIM_DELETE, &g_nid);
             g_nid.hWnd = NULL;
@@ -710,9 +721,9 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         release_webview();
         if (g_env) { g_env->lpVtbl->Release(g_env); g_env = NULL; }
         if (g_panel) { DestroyWindow(g_panel); g_panel = NULL; }
-        if (g_settings) { DestroyWindow(g_settings); g_settings = NULL; }
         PostQuitMessage(0);
         return 0;
+    }
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -722,7 +733,7 @@ static void panel_place(void) {
     if (!g_panel || !g_bar) return;
     RECT br;
     GetWindowRect(g_bar, &br);
-    int pw = DP(g_cfg.pop_w), ph = DP(g_cfg.pop_h);
+    int pw = DP(POP_W), ph = DP(POP_H);
     HMONITOR mon = MonitorFromWindow(g_bar, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi;
     mi.cbSize = sizeof(mi);
@@ -810,7 +821,6 @@ static void show_menu(void) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, IDM_TOGGLE,
                 g_panel_visible ? L"\u9690\u85cf\u8868\u683c" : L"\u663e\u793a\u8868\u683c");
-    AppendMenuW(m, MF_STRING, IDM_SETTINGS, L"\u8bbe\u7f6e...");
     AppendMenuW(m, MF_STRING | (autostart_get() ? MF_CHECKED : 0), IDM_AUTOSTART,
                 L"\u5f00\u673a\u542f\u52a8");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -824,124 +834,9 @@ static void show_menu(void) {
     PostMessageW(g_bar, WM_NULL, 0, 0);
     switch (cmd) {
     case IDM_TOGGLE: toggle_panel(); break;
-    case IDM_SETTINGS: open_settings(); break;
     case IDM_AUTOSTART: autostart_set(!autostart_get()); break;
     case IDM_EXIT: PostMessageW(g_bar, WM_CLOSE, 0, 0); break;
     }
-}
-
-/* ==================== 设置窗口 ==================== */
-static void apply_settings(HWND h) {
-    wchar_t buf[32];
-    GetDlgItemTextW(h, IDC_BARW, buf, 32); int bw = _wtoi(buf);
-    GetDlgItemTextW(h, IDC_POPW, buf, 32); int pw = _wtoi(buf);
-    GetDlgItemTextW(h, IDC_POPH, buf, 32); int ph = _wtoi(buf);
-    GetDlgItemTextW(h, IDC_IDLE, buf, 32); int im = _wtoi(buf);
-    if (bw < 220) bw = 220;
-    if (bw > 900) bw = 900;
-    if (pw < 300) pw = 300;
-    if (pw > 1200) pw = 1200;
-    if (ph < 360) ph = 360;
-    if (ph > 1000) ph = 1000;
-    if (im < 0) im = 0;
-    if (im > 120) im = 120;
-    g_cfg.bar_w = bw;
-    g_cfg.pop_w = pw;
-    g_cfg.pop_h = ph;
-    g_cfg.idle_min = im;
-    config_save();
-    bar_place();
-    if (g_panel_visible) panel_place();
-    int auto_on = SendDlgItemMessageW(h, IDC_AUTO, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    if (auto_on != autostart_get()) autostart_set(auto_on);
-}
-
-static HWND mk_ctl(HWND parent, const wchar_t *cls, const wchar_t *txt, DWORD style,
-                   int x, int y, int w, int h, int id) {
-    HWND c = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | style,
-                             x, y, w, h, parent, (HMENU)(INT_PTR)id, g_hinst, NULL);
-    SendMessageW(c, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
-    return c;
-}
-
-static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    switch (msg) {
-    case WM_CREATE: {
-        wchar_t buf[32];
-        mk_ctl(hwnd, L"STATIC", L"\u5e95\u8fb9\u680f\u5bbd\u5ea6\uff08\u50cf\u7d20\uff09", 0,
-               DP(16), DP(18), DP(200), DP(20), 0);
-        swprintf(buf, 32, L"%d", g_cfg.bar_w);
-        mk_ctl(hwnd, L"EDIT", buf, WS_BORDER | ES_NUMBER, DP(230), DP(14), DP(100), DP(24), IDC_BARW);
-
-        mk_ctl(hwnd, L"STATIC", L"\u5f39\u51fa\u9762\u677f\u5c3a\u5bf8 \u5bbd \u00d7 \u9ad8", 0,
-               DP(16), DP(54), DP(200), DP(20), 0);
-        swprintf(buf, 32, L"%d", g_cfg.pop_w);
-        mk_ctl(hwnd, L"EDIT", buf, WS_BORDER | ES_NUMBER, DP(230), DP(50), DP(60), DP(24), IDC_POPW);
-        mk_ctl(hwnd, L"STATIC", L"\u00d7", 0, DP(296), DP(54), DP(16), DP(20), 0);
-        swprintf(buf, 32, L"%d", g_cfg.pop_h);
-        mk_ctl(hwnd, L"EDIT", buf, WS_BORDER | ES_NUMBER, DP(316), DP(50), DP(60), DP(24), IDC_POPH);
-
-        mk_ctl(hwnd, L"STATIC", L"\u7f51\u683c\u95f2\u7f6e\u91ca\u653e\uff08\u5206\u949f\uff0c0 = \u4e0d\u91ca\u653e\uff09", 0,
-               DP(16), DP(90), DP(260), DP(20), 0);
-        swprintf(buf, 32, L"%d", g_cfg.idle_min);
-        mk_ctl(hwnd, L"EDIT", buf, WS_BORDER | ES_NUMBER, DP(316), DP(86), DP(60), DP(24), IDC_IDLE);
-
-        HWND chk = mk_ctl(hwnd, L"BUTTON", L"\u5f00\u673a\u81ea\u542f\u52a8", BS_AUTOCHECKBOX,
-                          DP(16), DP(126), DP(200), DP(24), IDC_AUTO);
-        SendMessageW(chk, BM_SETCHECK, autostart_get() ? BST_CHECKED : BST_UNCHECKED, 0);
-
-        mk_ctl(hwnd, L"STATIC", L"\u62d6\u52a8\u5e95\u8fb9\u680f\u5de6\u4fa7\u5706\u70b9\u53ef\u79fb\u52a8\u4f4d\u7f6e", 0,
-               DP(16), DP(164), DP(330), DP(20), 0);
-
-        mk_ctl(hwnd, L"BUTTON", L"\u6062\u590d\u9ed8\u8ba4\u4f4d\u7f6e", BS_PUSHBUTTON,
-               DP(16), DP(220), DP(120), DP(28), IDC_RESET);
-        mk_ctl(hwnd, L"BUTTON", L"\u786e\u5b9a", BS_DEFPUSHBUTTON,
-               DP(180), DP(220), DP(80), DP(28), IDOK);
-        mk_ctl(hwnd, L"BUTTON", L"\u53d6\u6d88", BS_PUSHBUTTON,
-               DP(272), DP(220), DP(80), DP(28), IDCANCEL);
-        return 0;
-    }
-    case WM_COMMAND: {
-        int id = LOWORD(wp);
-        if (id == IDC_RESET) {
-            g_cfg.bar_x = -1;
-            g_cfg.bar_y = -1;
-            config_save();
-            bar_place();
-            return 0;
-        }
-        if (id == IDOK) {
-            apply_settings(hwnd);
-            DestroyWindow(hwnd);
-            return 0;
-        }
-        if (id == IDCANCEL) {
-            DestroyWindow(hwnd);
-            return 0;
-        }
-        break;
-    }
-    case WM_CLOSE:
-        DestroyWindow(hwnd);
-        return 0;
-    case WM_DESTROY:
-        g_settings = NULL;
-        return 0;
-    }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static void open_settings(void) {
-    if (g_settings) {
-        ShowWindow(g_settings, SW_SHOW);
-        SetForegroundWindow(g_settings);
-        return;
-    }
-    g_settings = CreateWindowExW(WS_EX_APPWINDOW, L"ExcelCalcSettings", L"\u8bbe\u7f6e",
-                                 WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                                 CW_USEDEFAULT, CW_USEDEFAULT, DP(400), DP(320),
-                                 NULL, NULL, g_hinst, NULL);
-    if (g_settings) SetForegroundWindow(g_settings);
 }
 
 /* ==================== DPI / 入口 ==================== */
@@ -976,7 +871,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     enable_dpi_awareness();
     init_dpi();
     init_paths();
-    config_load();
 
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 1;
 
@@ -990,30 +884,25 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
     wc.hbrBackground = NULL;
+    wc.style = CS_DBLCLKS;
     wc.lpszClassName = L"ExcelCalcBar";
     RegisterClassW(&wc);
 
     wc.lpfnWndProc = panel_proc;
-    wc.hbrBackground = NULL;
     wc.style = CS_DBLCLKS;
+    wc.hbrBackground = NULL;
     wc.lpszClassName = L"ExcelCalcPanel";
     RegisterClassW(&wc);
 
-    wc.lpfnWndProc = settings_proc;
-    wc.style = 0;
-    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-    wc.lpszClassName = L"ExcelCalcSettings";
-    RegisterClassW(&wc);
-
-    g_bar = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"ExcelCalcBar", L"Excel \u8ba1\u7b97\u5668",
-                            WS_POPUP, 0, 0, 10, 10, NULL, NULL, hInst, NULL);
+    g_bar = CreateWindowExW(WS_EX_TOOLWINDOW, L"ExcelCalcBar", L"Excel \u8ba1\u7b97\u5668",
+                            WS_POPUP, 0, 0, 300, DP(BAR_H), NULL, NULL, hInst, NULL);
     if (!g_bar) return 1;
 
     g_panel = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"ExcelCalcPanel", L"Excel \u8ba1\u7b97\u5668",
                               WS_POPUP, 0, 0, 10, 10, NULL, NULL, hInst, NULL);
 
+    appbar_dock(g_bar);
     tray_add();
-    bar_place();
     SetTimer(g_bar, TIMER_TICK, 300, NULL);
     ShowWindow(g_bar, SW_SHOWNOACTIVATE);
 
