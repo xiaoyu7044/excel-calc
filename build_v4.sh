@@ -11,7 +11,7 @@ echo "== 1. 编译宿主 =="
 x86_64-w64-mingw32-gcc -O2 -mwindows -D_WIN32_WINNT=0x0A00 \
   -I "$INC" \
   -o "$OUT" host.c \
-  -lgdi32 -luser32 -lole32 -loleaut32 -luuid -static 2>/dev/null
+  -lgdi32 -luser32 -lole32 -loleaut32 -luuid -lshell32 -lm -static
 
 echo "== 2. 同步 Loader =="
 cp sdk/runtimes/win-x64/native/WebView2Loader.dll ../dist/v4/
