@@ -598,18 +598,37 @@ static int taskbar_is_xaml(HWND tb) {
     return FindWindowExW(tb, NULL, L"Windows.UI.Composition.DesktopWindowContentBridge", NULL) != NULL;
 }
 
-/* 计算覆盖层在屏幕坐标里的位置：右缘贴通知区左侧、竖向居中、高 = 任务栏高 − 6px */
+/* 计算覆盖层在屏幕坐标里的位置：
+ * 优先放左侧——右缘贴「开始」按钮左侧（居中任务栏时左侧空白区），
+ * 否则退回通知区左侧（右缘贴 TrayNotifyWnd）。竖向居中、高 = 任务栏高 − 6px */
 static int overlay_rect(HWND tb, RECT *out) {
     RECT tr;
     if (!GetWindowRect(tb, &tr)) return 0;
     int tw = tr.right - tr.left, th = tr.bottom - tr.top;
     if (tw <= th) return 0; /* 竖向任务栏不覆盖 */
-    int right_limit = tr.right - DP(6);
-    RECT nr;
-    HWND tray = FindWindowExW(tb, NULL, L"TrayNotifyWnd", NULL);
-    if (tray && GetWindowRect(tray, &nr)) right_limit = nr.left - DP(6);
     int w = DP(BAR_W);
-    int avail = right_limit - (tr.left + DP(8));
+    int right_limit = 0;
+    int left_bound = tr.left + DP(8);
+
+    /* 左侧：用「开始」按钮定位（Win11 开始按钮是 Shell_TrayWnd 的 Start 子窗） */
+    RECT sr;
+    HWND st = FindWindowExW(tb, NULL, L"Start", NULL);
+    if (st && GetWindowRect(st, &sr) && sr.right > sr.left) {
+        int start_left = sr.left - DP(12);
+        int lb = tr.left + DP(190); /* 给任务栏最左的天气/组件留出位置 */
+        if (start_left - lb >= DP(200)) {
+            right_limit = start_left;
+            left_bound = lb;
+        }
+    }
+    if (!right_limit) {
+        /* 右侧：贴通知区左侧 */
+        right_limit = tr.right - DP(6);
+        RECT nr;
+        HWND tray = FindWindowExW(tb, NULL, L"TrayNotifyWnd", NULL);
+        if (tray && GetWindowRect(tray, &nr)) right_limit = nr.left - DP(6);
+    }
+    int avail = right_limit - left_bound;
     if (avail < w) w = avail;
     if (w < DP(200)) return 0;
     out->left = right_limit - w;
