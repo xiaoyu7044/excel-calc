@@ -43,6 +43,7 @@ static LRESULT CALLBACK tray_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cl, int ns) {
     (void)hp; (void)cl; (void)ns;
+    int xaml = wcsstr(GetCommandLineW(), L"xaml") != NULL;
     WNDCLASSW wc = { 0 };
     wc.lpfnWndProc = tray_proc;
     wc.hInstance = hi;
@@ -51,10 +52,15 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cl, int ns) {
     wc.lpfnWndProc = DefWindowProcW;
     wc.lpszClassName = L"TrayNotifyWnd";
     RegisterClassW(&wc);
+    wc.lpszClassName = L"Windows.UI.Composition.DesktopWindowContentBridge";
+    RegisterClassW(&wc);
 
     HWND tb = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"Shell_TrayWnd", L"",
                               WS_POPUP | WS_VISIBLE, 0, 752, 1280, 48, NULL, NULL, hi, NULL);
     if (!tb) return 1;
+    if (xaml)
+        CreateWindowExW(0, L"Windows.UI.Composition.DesktopWindowContentBridge", L"",
+                        WS_CHILD | WS_VISIBLE, 0, 0, 1280, 48, tb, NULL, hi, NULL);
     CreateWindowExW(0, L"TrayNotifyWnd", L"", WS_CHILD | WS_VISIBLE,
                     1100, 0, 180, 48, tb, NULL, hi, NULL);
     SetTimer(tb, 1, 500, NULL);
