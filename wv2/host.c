@@ -69,8 +69,9 @@ static WNDPROC g_edit_old;
 static HBRUSH g_br_bar, g_br_edit;
 static int g_dpi = 96;
 static int g_embedded = 0;         /* 1 = 已嵌进任务栏 */
+static int g_overlay = 0;          /* 1 = 顶层置顶窗盖在任务栏条带上（Win11 XAML 任务栏用） */
 static int g_appbar_registered = 0;
-static HWND g_taskbar = NULL;       /* 嵌入时的任务栏窗口（Shell_TrayWnd） */
+static HWND g_taskbar = NULL;       /* 嵌入/覆盖时的任务栏窗口（Shell_TrayWnd） */
 static int g_panel_visible = 0;
 static DWORD g_last_hide_tick = 0;
 static DWORD g_copied_tick = 0;
@@ -591,9 +592,101 @@ static int taskbar_try_embed(HWND hwnd) {
     return 1;
 }
 
+/* Win11 的任务栏内容是 XAML（DirectComposition）合成的：Shell_TrayWnd 的子窗口会被
+ * DesktopWindowContentBridge 盖住（SetParent 嵌进去在真机上完全看不见），只能改用顶层置顶窗覆盖。 */
+static int taskbar_is_xaml(HWND tb) {
+    return FindWindowExW(tb, NULL, L"Windows.UI.Composition.DesktopWindowContentBridge", NULL) != NULL;
+}
+
+/* 计算覆盖层在屏幕坐标里的位置：右缘贴通知区左侧、竖向居中、高 = 任务栏高 − 6px */
+static int overlay_rect(HWND tb, RECT *out) {
+    RECT tr;
+    if (!GetWindowRect(tb, &tr)) return 0;
+    int tw = tr.right - tr.left, th = tr.bottom - tr.top;
+    if (tw <= th) return 0; /* 竖向任务栏不覆盖 */
+    int right_limit = tr.right - DP(6);
+    RECT nr;
+    HWND tray = FindWindowExW(tb, NULL, L"TrayNotifyWnd", NULL);
+    if (tray && GetWindowRect(tray, &nr)) right_limit = nr.left - DP(6);
+    int w = DP(BAR_W);
+    int avail = right_limit - (tr.left + DP(8));
+    if (avail < w) w = avail;
+    if (w < DP(200)) return 0;
+    out->left = right_limit - w;
+    out->right = right_limit;
+    out->top = tr.top + DP(3);
+    out->bottom = tr.bottom - DP(3);
+    return 1;
+}
+
+static int foreground_is_fullscreen(void) {
+    HWND fg = GetForegroundWindow();
+    if (!fg || fg == g_bar) return 0;
+    wchar_t cls[64] = L"";
+    GetClassNameW(fg, cls, 64);
+    if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
+        !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd"))
+        return 0;
+    RECT r;
+    if (!GetWindowRect(fg, &r)) return 0;
+    HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return 0;
+    return r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top &&
+           r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom;
+}
+
+/* 每 300ms 跟着任务栏走：位置/显隐（任务栏自动隐藏）、全屏程序时让位 */
+static void overlay_update(void) {
+    if (!g_overlay || !g_bar) return;
+    HWND tb = FindWindowW(L"Shell_TrayWnd", NULL);
+    RECT want;
+    int want_show = 0;
+    if (tb && overlay_rect(tb, &want)) {
+        RECT tr, inter;
+        if (GetWindowRect(tb, &tr) && IntersectRect(&inter, &tr, &want)) {
+            HMONITOR mon = MonitorFromRect(&tr, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi;
+            mi.cbSize = sizeof(mi);
+            int vis = IsWindowVisible(tb) && GetMonitorInfoW(mon, &mi) &&
+                      (inter.bottom - inter.top) >= DP(12);
+            want_show = vis && !foreground_is_fullscreen();
+        }
+    }
+    if (want_show) {
+        RECT cur;
+        int same = GetWindowRect(g_bar, &cur) &&
+                   cur.left == want.left && cur.top == want.top &&
+                   cur.right == want.right && cur.bottom == want.bottom;
+        /* 自愈：若条的中心点被别的顶层窗（任务栏自己等）盖住，重新置顶 */
+        POINT c = { (want.left + want.right) / 2, (want.top + want.bottom) / 2 };
+        HWND under = WindowFromPoint(c);
+        int covered = under && under != g_bar && !IsChild(g_bar, under);
+        if (!same || !IsWindowVisible(g_bar) || covered)
+            SetWindowPos(g_bar, HWND_TOPMOST, want.left, want.top,
+                         want.right - want.left, want.bottom - want.top,
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else if (IsWindowVisible(g_bar)) {
+        ShowWindow(g_bar, SW_HIDE);
+    }
+}
+
 static void bar_attach(void) {
     if (!g_bar) return;
-    if (taskbar_try_embed(g_bar)) return;
+    HWND tb = FindWindowW(L"Shell_TrayWnd", NULL);
+    if (tb) {
+        if (!taskbar_is_xaml(tb) && taskbar_try_embed(g_bar)) return;
+        RECT want;
+        if (overlay_rect(tb, &want)) {
+            g_overlay = 1;
+            g_taskbar = tb;
+            SetWindowPos(g_bar, HWND_TOPMOST, want.left, want.top,
+                         want.right - want.left, want.bottom - want.top,
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            return;
+        }
+    }
     APPBARDATA abd;
     memset(&abd, 0, sizeof(abd));
     abd.cbSize = sizeof(abd);
@@ -618,6 +711,7 @@ static void bar_close(void) {
     g_edit = NULL;
     g_result = NULL;
     g_embedded = 0;
+    g_overlay = 0;
     g_taskbar = NULL;
     g_appbar_registered = 0;
     DestroyWindow(b);
@@ -768,6 +862,7 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_edit = NULL;
             g_result = NULL;
             g_embedded = 0;
+            g_overlay = 0;
             g_taskbar = NULL;
             g_appbar_registered = 0;
         }
@@ -804,6 +899,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_copied_tick = 0;
                 if (g_bar) InvalidateRect(g_bar, NULL, FALSE);
             }
+            if (g_overlay) overlay_update();
             if (g_panel_visible) {
                 HWND fg = GetForegroundWindow();
                 if (fg && IsChild(g_taskbar, fg)) {
@@ -922,6 +1018,12 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static HICON load_icon(int cx, int cy) {
+    HICON h = (HICON)LoadImageW(g_hinst, MAKEINTRESOURCEW(1), IMAGE_ICON, cx, cy, 0);
+    if (!h) h = LoadIconW(NULL, IDI_APPLICATION);
+    return h;
+}
+
 /* ==================== 托盘 / 菜单 ==================== */
 void tray_add(void) {
     if (!g_app) return;
@@ -932,7 +1034,7 @@ void tray_add(void) {
     g_nid.uID = 1;
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
-    g_nid.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
     wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
@@ -999,27 +1101,29 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     g_br_edit = CreateSolidBrush(CLR_BAR_EDIT);
     g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
 
-    WNDCLASSW wc = { 0 };
+    WNDCLASSEXW wc = { 0 };
+    wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = bar_proc;
     wc.hInstance = hInst;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-    wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    wc.hIcon = load_icon(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+    wc.hIconSm = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
     wc.hbrBackground = NULL;
     wc.style = CS_DBLCLKS;
     wc.lpszClassName = L"ExcelCalcBar";
-    RegisterClassW(&wc);
+    RegisterClassExW(&wc);
 
     wc.lpfnWndProc = app_proc;
     wc.style = 0;
     wc.hbrBackground = NULL;
     wc.lpszClassName = L"ExcelCalcApp";
-    RegisterClassW(&wc);
+    RegisterClassExW(&wc);
 
     wc.lpfnWndProc = panel_proc;
     wc.style = CS_DBLCLKS;
     wc.hbrBackground = NULL;
     wc.lpszClassName = L"ExcelCalcPanel";
-    RegisterClassW(&wc);
+    RegisterClassExW(&wc);
 
     /* 常驻消息窗：不显示、不进任务栏；负责托盘、定时器与任务栏重建 */
     g_app = CreateWindowExW(WS_EX_TOOLWINDOW, L"ExcelCalcApp", L"Excel \u8ba1\u7b97\u5668",
