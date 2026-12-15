@@ -47,7 +47,9 @@
 #define WM_TRAY (WM_APP + 1)
 #define WM_APPBAR (WM_APP + 2)
 #define WM_APP_SAVE (WM_APP + 3)
+#define WM_APP_OPEN (WM_APP + 4)
 #define TIMER_TICK 1
+#define TIMER_SYNC 2
 
 /* ---------------- 主题（跟随 Windows 任务栏深浅色 + 系统强调色） ---------------- */
 typedef struct {
@@ -69,10 +71,10 @@ static HBRUSH g_br_bar, g_br_edit;
 
 /* 底边栏各区域宽度（96dpi） */
 #define TBL_W 30
-#define RES_W 136
+#define RES_W 110
 #define COPY_W 52
 #define MENU_W 30
-#define BAR_W 460      /* 嵌入/覆盖任务栏时的逻辑宽度 */
+#define BAR_W 560      /* 嵌入/覆盖任务栏时的逻辑宽度 */
 #define MIN_BAR_W 280  /* 再窄就让位改走 AppBar，避免各区块叠在一起 */
 #define EDIT_MIN_W 60  /* 输入框最小宽，不够时先压结果区 */
 #define RES_MIN_W 70   /* 结果区最小宽 */
@@ -101,6 +103,8 @@ static int g_tracking = 0;          /* TrackMouseEvent 已注册 */
 static wchar_t *g_pend_b64 = NULL;  /* 待保存的 xlsx base64（由页面消息排队到消息循环里处理） */
 static wchar_t g_pend_name[128] = L"";
 static int g_timer_div = 0;
+static int g_sync_dirty = 0;   /* 底栏输入有未推给表格的内容 */
+static int g_sync_timer_on = 0;
 
 /* WebView2 */
 typedef HRESULT (STDMETHODCALLTYPE *CreateEnvFn)(
@@ -684,10 +688,128 @@ static void do_save_pending(void) {
     save_feedback(ok, msg);
 }
 
+/* ---------- 底栏输入同步到表格：防抖 120ms，合并连续按键只推最后一次 ---------- */
+static void sync_push_now(void) {
+    if (!g_edit) return;
+    wchar_t in[512];
+    GetWindowTextW(g_edit, in, 512);
+    if (!g_webview) { g_sync_dirty = 1; return; }
+    wchar_t esc[1200], js[1400];
+    js_escape(in, esc, 1200);
+    swprintf(js, 1400, L"window.__syncInput && window.__syncInput(\"%ls\")", esc);
+    webview_exec(js);
+    g_sync_dirty = 0;
+}
+
+static void sync_schedule(void) {
+    g_sync_dirty = 1;
+    if (!g_sync_timer_on && g_app) {
+        g_sync_timer_on = 1;
+        SetTimer(g_app, TIMER_SYNC, 120, NULL);
+    }
+}
+
+/* ---------- 打开 Excel 文件：选文件 → 读盘 → base64 → 交给页面解析 ---------- */
+static void open_feedback(int ok, const wchar_t *text) {
+    wchar_t esc[600], js[800];
+    js_escape(text ? text : L"", esc, 600);
+    swprintf(js, 800, L"window.__onOpenResult && window.__onOpenResult(%d,\"%ls\")", ok, esc);
+    webview_exec(js);
+}
+
+static void do_open_pending(void) {
+    if (!g_webview) return;
+    wchar_t file[MAX_PATH * 2] = L"";
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_panel ? g_panel : NULL;
+    ofn.lpstrFilter = L"Excel 工作簿 (*.xlsx;*.xlsm;*.xls;*.csv)\0*.xlsx;*.xlsm;*.xls;*.csv\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH * 2;
+    ofn.lpstrTitle = L"打开 Excel 文件";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&ofn)) {
+        open_feedback(0, L"已取消打开");
+        return;
+    }
+
+    HANDLE f = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        open_feedback(0, L"无法读取文件");
+        return;
+    }
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 20LL * 1024 * 1024) {
+        CloseHandle(f);
+        open_feedback(0, L"文件为空或超过 20MB，暂不支持");
+        return;
+    }
+    DWORD n = (DWORD)sz.QuadPart;
+    unsigned char *buf = (unsigned char *)malloc(n);
+    DWORD got = 0;
+    int ok = buf && ReadFile(f, buf, n, &got, NULL) && got == n;
+    CloseHandle(f);
+    if (!ok) {
+        free(buf);
+        open_feedback(0, L"读取文件失败");
+        return;
+    }
+
+    static const wchar_t T[] = L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t blen = ((size_t)(n + 2) / 3) * 4;
+    wchar_t *b64 = (wchar_t *)malloc((blen + 1) * sizeof(wchar_t));
+    if (!b64) {
+        free(buf);
+        open_feedback(0, L"内存不足");
+        return;
+    }
+    size_t o = 0;
+    for (DWORD i = 0; i < n; i += 3) {
+        unsigned int v = (unsigned int)buf[i] << 16;
+        if (i + 1 < n) v |= (unsigned int)buf[i + 1] << 8;
+        if (i + 2 < n) v |= (unsigned int)buf[i + 2];
+        b64[o++] = T[(v >> 18) & 63];
+        b64[o++] = T[(v >> 12) & 63];
+        b64[o++] = (i + 1 < n) ? T[(v >> 6) & 63] : L'=';
+        b64[o++] = (i + 2 < n) ? T[v & 63] : L'=';
+    }
+    b64[o] = 0;
+    free(buf);
+
+    const wchar_t *base = file;
+    for (const wchar_t *p = file; *p; p++) if (*p == L'\\' || *p == L'/') base = p + 1;
+    wchar_t escn[600];
+    js_escape(base, escn, 600);
+    size_t jslen = o + 600;
+    wchar_t *js = (wchar_t *)malloc((jslen + 1) * sizeof(wchar_t));
+    if (!js) {
+        free(b64);
+        open_feedback(0, L"内存不足");
+        return;
+    }
+    swprintf(js, jslen, L"window.__loadWorkbook && window.__loadWorkbook(\"%ls\",\"", escn);
+    wcscat(js, b64);
+    wcscat(js, L"\")");
+    webview_exec(js);
+    free(js);
+    free(b64);
+}
+
 static void handle_web_message(const wchar_t *msg) {
     if (!msg) return;
     if (!wcscmp(msg, L"get-theme")) {
         theme_push_page();
+        return;
+    }
+    if (!wcscmp(msg, L"get-mirror")) {
+        /* 页面（重新）加载后补推一次当前输入，避免面板闲置释放 WebView 后丢同步 */
+        if (g_sync_dirty || (g_edit && GetWindowTextLengthW(g_edit) > 0)) sync_push_now();
+        return;
+    }
+    if (!wcscmp(msg, L"open-xlsx")) {
+        if (g_app) PostMessageW(g_app, WM_APP_OPEN, 0, 0);
         return;
     }
     if (wcsncmp(msg, L"save-xlsx|", 10) == 0) {
@@ -1327,6 +1449,9 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDC_BAR_EDIT && HIWORD(wp) == EN_CHANGE) sync_schedule();
+        return 0;
     case WM_SETTINGCHANGE:
         if (!lp || !wcscmp((const wchar_t *)lp, L"ImmersiveColorSet")) theme_refresh();
         return 0;
@@ -1375,6 +1500,9 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_SAVE:
         do_save_pending();
         return 0;
+    case WM_APP_OPEN:
+        do_open_pending();
+        return 0;
     case WM_SETTINGCHANGE:
         if (!lp || !wcscmp((const wchar_t *)lp, L"ImmersiveColorSet")) theme_refresh();
         return 0;
@@ -1383,6 +1511,12 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         theme_refresh();
         return 0;
     case WM_TIMER:
+        if (wp == TIMER_SYNC) {
+            KillTimer(hwnd, TIMER_SYNC);
+            g_sync_timer_on = 0;
+            sync_push_now();
+            return 0;
+        }
         if (wp == TIMER_TICK) {
             if (g_copied_tick && GetTickCount() - g_copied_tick >= 1200) {
                 g_copied_tick = 0;

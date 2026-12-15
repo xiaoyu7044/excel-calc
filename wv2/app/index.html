@@ -46,6 +46,17 @@
     font: 12.5px/1 "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default;
     display: inline-flex; align-items: center; gap: 5px;
   }
+  #openBtn {
+    flex: none; height: 26px; padding: 0 12px; margin-right: 8px;
+    border: 1px solid var(--border); border-radius: 4px;
+    background: transparent; color: var(--fg);
+    font: 12.5px/1 "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  #openBtn:hover { background: var(--hover); }
+  #openBtn:active { filter: brightness(0.94); }
+  #openBtn:disabled { opacity: .55; }
+  #openBtn svg { display: block; }
   #saveBtn:hover { filter: brightness(1.08); }
   #saveBtn:active { filter: brightness(0.92); }
   #saveBtn:disabled { opacity: .55; }
@@ -58,6 +69,10 @@
 <div id="topbar">
   <span id="title">计算表格</span>
   <span id="status"></span>
+  <button id="openBtn" type="button" title="打开已有的 Excel 文件（.xlsx / .xlsm / .xls / .csv）">
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 4.5v8h13v-8h-6l-1.5-2h-5.5z"/><path d="M1.5 6.5h13"/></svg>
+    <span>打开 Excel</span>
+  </button>
   <button id="saveBtn" type="button" title="保存为 Excel 文件 (.xlsx)">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5v8.5"/><path d="M4.5 6.5L8 10l3.5-3.5"/><path d="M2 12.5v1.5h12v-1.5"/></svg>
     <span>保存 Excel</span>
@@ -142,7 +157,7 @@
     } catch (e) {}
   }
 
-  function create(data) {
+  function create(data, showSheetBar) {
     luckysheet.create({
       container: 'luckysheet',
       lang: 'zh',
@@ -152,7 +167,7 @@
       showtoolbar: false,       // 计算工具：不要字体/颜色/对齐等格式工具栏
       showinfobar: false,
       showstatisticBar: false,
-      showsheetbar: false,
+      showsheetbar: !!showSheetBar, // 默认单表不显示；打开多表工作簿时才显示底部工作表标签
       enableAddRow: false,
       enableAddBackTop: false,
       userInfo: '',
@@ -191,7 +206,7 @@
         } else {
           return;
         }
-        if (v.ct && v.ct.t === 'n' && v.ct.fa && v.ct.fa !== 'General') cell.z = v.ct.fa;
+        if (v.ct && (v.ct.t === 'n' || v.ct.t === 'd') && v.ct.fa && v.ct.fa !== 'General') cell.z = v.ct.fa;
         ws[XLSX.utils.encode_cell({ r: cd.r, c: cd.c })] = cell;
         if (cd.r > maxR) maxR = cd.r;
         if (cd.c > maxC) maxC = cd.c;
@@ -215,7 +230,7 @@
         var cols = [];
         Object.keys(cfg.columnlen).forEach(function (c) {
           var px = cfg.columnlen[c];
-          if (typeof px === 'number' && px > 0) cols[+c] = { wch: Math.max(4, Math.round(px / 7.5)) };
+          if (typeof px === 'number' && px > 0) cols[+c] = { wch: Math.max(4, Math.round((px - 5) / 7)) };
         });
         if (cols.length) ws['!cols'] = cols;
       }
@@ -253,7 +268,8 @@
     try {
       save();
       var wb = buildWorkbook();
-      var name = '计算表-' + stamp() + '.xlsx';
+      var base = (openedName || '').replace(/\.(xlsx|xlsm|xls|csv)$/i, '');
+      var name = (base || '计算表') + '-' + stamp() + '.xlsx';
       var b64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64', compression: true });
       var host = window.chrome && window.chrome.webview;
       if (host && host.postMessage) {
@@ -288,6 +304,213 @@
   };
   saveBtn.addEventListener('click', exportXlsx);
 
+  /* ---------- 打开 Excel 文件（SheetJS 解析 → Luckysheet 数据） ---------- */
+  var titleEl = document.getElementById('title');
+  var openedName = '';
+  function updateTitle() {
+    titleEl.textContent = openedName || '计算表格';
+    titleEl.title = openedName || '';
+  }
+
+  var OPEN_MAX_ROWS = 5000, OPEN_MAX_COLS = 200;
+
+  function colWidthPx(col) {
+    if (!col) return 0;
+    if (typeof col.wch === 'number' && col.wch > 0) return Math.round(col.wch * 7) + 5;
+    if (typeof col.wpx === 'number' && col.wpx > 0) return Math.round(col.wpx);
+    if (typeof col.width === 'number' && col.width > 0) return Math.round(col.width * 7) + 5;
+    return 0;
+  }
+  function rowHeightPx(row) {
+    if (!row) return 0;
+    if (typeof row.hpt === 'number' && row.hpt > 0) return Math.round(row.hpt / 0.75);
+    if (typeof row.hpx === 'number' && row.hpx > 0) return Math.round(row.hpx);
+    return 0;
+  }
+
+  function sheetToLucky(ws, wsName, idx) {
+    var cfg = { merge: {}, columnlen: {}, rowlen: {}, rowhidden: {}, colhidden: {}, borderInfo: [], authority: {} };
+    var celldata = [];
+    var ref = ws['!ref'];
+    var rng = ref ? XLSX.utils.decode_range(ref) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
+    var maxR = Math.min(rng.e.r, OPEN_MAX_ROWS - 1);
+    var maxC = Math.min(rng.e.c, OPEN_MAX_COLS - 1);
+    var truncated = rng.e.r > maxR || rng.e.c > maxC;
+
+    var merges = ws['!merges'] || [];
+    merges.forEach(function (m) {
+      var r1 = m.s.r, c1 = m.s.c, rs = m.e.r - m.s.r + 1, cs = m.e.c - m.s.c + 1;
+      if (r1 < 0 || c1 < 0 || r1 > maxR || c1 > maxC) return;
+      if (r1 + rs - 1 > maxR) rs = maxR - r1 + 1;
+      if (c1 + cs - 1 > maxC) cs = maxC - c1 + 1;
+      if (rs < 1 || cs < 1) return;
+      cfg.merge[r1 + '_' + c1] = { r: r1, c: c1, rs: rs, cs: cs };
+    });
+
+    var covered = {};
+    Object.keys(cfg.merge).forEach(function (k) {
+      var m = cfg.merge[k];
+      for (var r = m.r; r < m.r + m.rs; r++)
+        for (var c = m.c; c < m.c + m.cs; c++)
+          if (r !== m.r || c !== m.c) covered[r + '_' + c] = m;
+    });
+
+    function fillCell(out, cell) {
+      var t = cell.t;
+      var val = cell.v;
+      if (val === undefined || val === null) val = '';
+      out.v = val;
+      out.m = cell.w !== undefined && cell.w !== null ? String(cell.w) : (val === '' ? '' : String(val));
+      var fa = cell.z && String(cell.z) !== 'General' ? String(cell.z) : 'General';
+      var ctType = (t === 'n' || t === 'b' || t === 'e') ? t : 's';
+      // 数字 + 日期格式：Luckysheet 需要 ct.t = 'd' 才会按日期渲染
+      if (t === 'n' && fa !== 'General' && /[ymdhs]/i.test(fa)) ctType = 'd';
+      out.ct = { fa: fa, t: ctType };
+      if (cell.f) out.f = '=' + cell.f;
+    }
+
+    for (var R = 0; R <= maxR; R++) {
+      for (var C = 0; C <= maxC; C++) {
+        var mk = R + '_' + C;
+        var cell = ws[XLSX.utils.encode_cell({ r: R, c: C })];
+        var m = covered[mk];
+        var v = null;
+        if (m) {
+          v = { mc: { r: m.r, c: m.c } };
+        } else if (cfg.merge[mk]) {
+          var mm = cfg.merge[mk];
+          v = {};
+          if (cell) fillCell(v, cell);
+          v.mc = { r: mm.r, c: mm.c, rs: mm.rs, cs: mm.cs };
+        } else if (cell) {
+          v = {};
+          fillCell(v, cell);
+        }
+        if (v) celldata.push({ r: R, c: C, v: v });
+      }
+    }
+
+    if (ws['!cols']) {
+      ws['!cols'].forEach(function (col, c) {
+        if (!col || c > maxC) return;
+        var px = colWidthPx(col);
+        if (px > 0) cfg.columnlen[c] = px;
+        if (col.hidden) cfg.colhidden[c] = 0;
+      });
+    }
+    if (ws['!rows']) {
+      ws['!rows'].forEach(function (row, r) {
+        if (!row || r > maxR) return;
+        var px = rowHeightPx(row);
+        if (px > 0) cfg.rowlen[r] = px;
+        if (row.hidden) cfg.rowhidden[r] = 0;
+      });
+    }
+
+    var out = {
+      name: String(wsName || ('Sheet' + (idx + 1))).slice(0, 31),
+      index: String(idx), order: idx, status: idx === 0 ? 1 : 0,
+      row: Math.max(100, Math.min(rng.e.r + 21, OPEN_MAX_ROWS + 20)),
+      column: Math.max(26, Math.min(rng.e.c + 6, OPEN_MAX_COLS + 20)),
+      celldata: celldata,
+      config: cfg,
+      defaultRowHeight: 20,
+      defaultColWidth: 73,
+      truncated: truncated
+    };
+    return out;
+  }
+
+  function workbookToLuckysheet(wb) {
+    var out = [];
+    (wb.SheetNames || []).forEach(function (name, i) {
+      var ws = wb.Sheets[name];
+      if (ws) out.push(sheetToLucky(ws, name, out.length));
+    });
+    if (!out.length) throw new Error('工作簿里没有工作表');
+    return normalizeConfig(out);
+  }
+
+  function applyWorkbookData(data) {
+    try { if (window.luckysheet && luckysheet.destroy) luckysheet.destroy(); } catch (e) {}
+    try { localStorage.removeItem(LS_KEY); } catch (e) {}
+    lastJson = '';
+    create(data, data.length > 1);
+    // 重建后补一次尺寸校准
+    try { if (luckysheet.resize) luckysheet.resize(); } catch (e) {}
+    save();
+  }
+
+  window.__loadWorkbook = function (name, b64) {
+    if (!window.XLSX || !window.luckysheet) { setStatus('打开组件未加载', true); return; }
+    try {
+      setStatus('正在打开：' + name + '…');
+      var wb = XLSX.read(b64, { type: 'base64', cellFormula: true, cellNF: true, cellDates: false, cellStyles: true });
+      var data = workbookToLuckysheet(wb);
+      var truncated = data.some(function (s) { return s.truncated; });
+      applyWorkbookData(data);
+      openedName = name || '';
+      updateTitle();
+      setStatus('已打开：' + openedName + (data.length > 1 ? '（' + data.length + ' 个工作表，底部可切换）' : '') +
+                (truncated ? '；超出 ' + OPEN_MAX_ROWS + ' 行/' + OPEN_MAX_COLS + ' 列的部分未载入' : ''));
+    } catch (e) {
+      setStatus('打开失败：' + (e && e.message ? e.message : e), true);
+    }
+  };
+  window.__onOpenResult = function (ok, text) {
+    if (text === '已取消打开') { setStatus(''); return; }
+    setStatus(String(text || (ok ? '已打开' : '打开失败')), !ok);
+  };
+  window.__workbookToLuckysheet = workbookToLuckysheet;
+
+  /* 宿主没有原生对话框时（普通浏览器）：用 <input type=file> 兜底 */
+  function openInBrowser() {
+    var inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.xlsx,.xlsm,.xls,.csv';
+    inp.style.display = 'none';
+    inp.addEventListener('change', function () {
+      var f = inp.files && inp.files[0];
+      if (!f) { document.body.removeChild(inp); return; }
+      var fr = new FileReader();
+      fr.onload = function () {
+        var s = String(fr.result || '');
+        var idx = s.indexOf(',');
+        window.__loadWorkbook(f.name, idx >= 0 ? s.slice(idx + 1) : s);
+        document.body.removeChild(inp);
+      };
+      fr.onerror = function () { setStatus('读取文件失败', true); document.body.removeChild(inp); };
+      fr.readAsDataURL(f);
+    });
+    document.body.appendChild(inp);
+    inp.click();
+  }
+
+  var openBtn = document.getElementById('openBtn');
+  openBtn.addEventListener('click', function () {
+    var host = window.chrome && window.chrome.webview;
+    if (host && host.postMessage) {
+      setStatus('选择 Excel 文件…');
+      host.postMessage('open-xlsx');
+    } else {
+      openInBrowser();
+    }
+  });
+
+  /* ---------- 底栏输入同步到表格当前选中的单元格 ---------- */
+  window.__syncInput = function (text) {
+    if (!window.luckysheet || !luckysheet.setCellValue || !luckysheet.getRange) return false;
+    try {
+      var range = luckysheet.getRange();
+      if (!range || !range.length || !range[0].row || !range[0].column) return false;
+      var r = range[0].row[0], c = range[0].column[0];
+      luckysheet.setCellValue(r, c, text === undefined || text === null ? '' : String(text));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
+
   /* ---------- 宿主联动：主题同步 / 尺寸变化重排 ---------- */
   if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
     window.chrome.webview.postMessage('get-theme');
@@ -319,6 +542,10 @@
       // 存档损坏时丢弃存档，回到空白表
       try { localStorage.removeItem(LS_KEY); } catch (e2) {}
       create(defaultData());
+    }
+    // 让宿主把底栏当前输入同步到表格（面板闲置释放 WebView 后重新加载也能接上）
+    if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+      window.chrome.webview.postMessage('get-mirror');
     }
     // 每 2 秒检查一次变更并自动保存（关闭/隐藏窗口时再存一次）
     setInterval(save, 2000);
