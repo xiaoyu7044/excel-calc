@@ -54,13 +54,19 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cl, int ns) {
     RegisterClassW(&wc);
     wc.lpszClassName = L"Windows.UI.Composition.DesktopWindowContentBridge";
     RegisterClassW(&wc);
+    wc.lpszClassName = L"Start";
+    RegisterClassW(&wc);
 
     HWND tb = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"Shell_TrayWnd", L"",
                               WS_POPUP | WS_VISIBLE, 0, 752, 1280, 48, NULL, NULL, hi, NULL);
     if (!tb) return 1;
-    if (xaml)
+    if (xaml) {
         CreateWindowExW(0, L"Windows.UI.Composition.DesktopWindowContentBridge", L"",
                         WS_CHILD | WS_VISIBLE, 0, 0, 1280, 48, tb, NULL, hi, NULL);
+        if (wcsstr(GetCommandLineW(), L"start"))
+            CreateWindowExW(0, L"Start", L"", WS_CHILD | WS_VISIBLE,
+                            560, 0, 160, 48, tb, NULL, hi, NULL);
+    }
     CreateWindowExW(0, L"TrayNotifyWnd", L"", WS_CHILD | WS_VISIBLE,
                     1100, 0, 180, 48, tb, NULL, hi, NULL);
     SetTimer(tb, 1, 500, NULL);
