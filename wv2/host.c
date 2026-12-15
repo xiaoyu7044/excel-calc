@@ -2,7 +2,8 @@
  * host.c — Excel 计算器 v4（贴任务栏的算式条 + 点击探出网格 + 结果自动复制）
  *
  * 形态：
- *   - 底边栏：注册为 AppBar，贴在主屏任务栏正上方（整宽），随任务栏位置/尺寸变化
+ *   - 底边栏：用 SetParent 嵌进主屏任务栏（Shell_TrayWnd）内部，贴在通知区左侧；
+ *     嵌不进去（无任务栏/竖向任务栏/SetParent 失败）时退回 AppBar 贴在任务栏正上方
  *   - 中间一行算式回车即算；结果自动复制到剪贴板，点结果/「复制」再复制
  *   - 点击底边栏弹出/收起 380x520 小网格（Luckysheet，WebView2）
  *   - 网格隐藏后闲置 5 分钟自动释放 WebView2，不占用内存
@@ -57,14 +58,19 @@
 #define RES_W 150
 #define COPY_W 52
 #define MENU_W 30
+#define BAR_W 460 /* 嵌入任务栏时的逻辑宽度 */
 
 /* ---------------- 全局 ---------------- */
 static HINSTANCE g_hinst;
+static HWND g_app; /* 隐藏的常驻消息窗（托盘/定时器/任务栏重建消息都挂在它上面） */
 static HWND g_bar, g_panel;
 static HWND g_edit, g_result;
 static WNDPROC g_edit_old;
 static HBRUSH g_br_bar, g_br_edit;
 static int g_dpi = 96;
+static int g_embedded = 0;         /* 1 = 已嵌进任务栏 */
+static int g_appbar_registered = 0;
+static HWND g_taskbar = NULL;       /* 嵌入时的任务栏窗口（Shell_TrayWnd） */
 static int g_panel_visible = 0;
 static DWORD g_last_hide_tick = 0;
 static DWORD g_copied_tick = 0;
@@ -91,6 +97,8 @@ static void hide_panel(void);
 static void show_menu(void);
 static void panel_place(void);
 static void appbar_dock(HWND hwnd);
+static void bar_open(void);
+static void bar_close(void);
 void tray_add(void);
 
 static int DP(int v) { return MulDiv(v, g_dpi, 96); }
@@ -539,6 +547,91 @@ static void appbar_dock(HWND hwnd) {
                abd.rc.right - abd.rc.left, abd.rc.bottom - abd.rc.top, TRUE);
 }
 
+/* 嵌入任务栏：把底边栏变成 Shell_TrayWnd 的子窗口，贴在通知区左侧（TrafficMonitor 同款做法）。
+ * 返回 1 成功（g_embedded=1），0 失败（调用方退回 AppBar）。 */
+static int taskbar_try_embed(HWND hwnd) {
+    HWND tb = FindWindowW(L"Shell_TrayWnd", NULL);
+    if (!tb) return 0;
+    RECT tr;
+    if (!GetWindowRect(tb, &tr)) return 0;
+    int tw = tr.right - tr.left, th = tr.bottom - tr.top;
+    if (tw <= th) return 0; /* 竖向任务栏不嵌入 */
+
+    RECT cr;
+    GetClientRect(tb, &cr);
+    int right_limit = cr.right - DP(6);
+    HWND tray = FindWindowExW(tb, NULL, L"TrayNotifyWnd", NULL);
+    if (tray) {
+        RECT nr;
+        if (GetWindowRect(tray, &nr)) {
+            POINT p = { nr.left, 0 };
+            ScreenToClient(tb, &p);
+            right_limit = p.x - DP(6);
+        }
+    }
+    int w = DP(BAR_W);
+    if (right_limit - DP(4) < w) w = right_limit - DP(4);
+    if (w < DP(200)) return 0; /* 横向放不下 */
+
+    LONG_PTR st = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    st = (st & ~WS_POPUP) | WS_CHILD | WS_CLIPSIBLINGS;
+    SetWindowLongPtrW(hwnd, GWL_STYLE, st);
+    SetParent(hwnd, tb);
+    if (GetParent(hwnd) != tb) {
+        /* SetParent 失败：还原为顶层窗口，让调用方走 AppBar 兜底 */
+        st = (st & ~WS_CHILD) | WS_POPUP;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, st);
+        return 0;
+    }
+    g_embedded = 1;
+    g_taskbar = tb;
+    int x = right_limit - w;
+    if (x < 0) x = 0;
+    MoveWindow(hwnd, x, 0, w, cr.bottom, TRUE);
+    return 1;
+}
+
+static void bar_attach(void) {
+    if (!g_bar) return;
+    if (taskbar_try_embed(g_bar)) return;
+    APPBARDATA abd;
+    memset(&abd, 0, sizeof(abd));
+    abd.cbSize = sizeof(abd);
+    abd.hWnd = g_bar;
+    abd.uCallbackMessage = WM_APPBAR;
+    SHAppBarMessage(ABM_NEW, &abd);
+    g_appbar_registered = 1;
+    appbar_dock(g_bar);
+}
+
+static void bar_close(void) {
+    if (!g_bar) return;
+    if (g_appbar_registered) {
+        APPBARDATA abd;
+        memset(&abd, 0, sizeof(abd));
+        abd.cbSize = sizeof(abd);
+        abd.hWnd = g_bar;
+        SHAppBarMessage(ABM_REMOVE, &abd);
+    }
+    HWND b = g_bar;
+    g_bar = NULL;
+    g_edit = NULL;
+    g_result = NULL;
+    g_embedded = 0;
+    g_taskbar = NULL;
+    g_appbar_registered = 0;
+    DestroyWindow(b);
+}
+
+static void bar_open(void) {
+    if (g_bar) return;
+    g_bar = CreateWindowExW(WS_EX_TOOLWINDOW, L"ExcelCalcBar", L"Excel \u8ba1\u7b97\u5668",
+                            WS_POPUP, 0, 0, DP(BAR_W), DP(BAR_H), NULL, NULL, g_hinst, NULL);
+    if (!g_bar) return;
+    bar_attach();
+    ShowWindow(g_bar, SW_SHOWNOACTIVATE);
+}
+
 static void do_copy(void) {
     if (!g_last_result[0]) return;
     copy_to_clipboard(g_bar, g_last_result);
@@ -615,26 +708,8 @@ static void bar_paint(HDC dc, int w, int h) {
 }
 
 static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_APPBAR) {
-        if (wp == ABN_POSCHANGED) {
-            appbar_dock(hwnd);
-            if (g_panel_visible) panel_place();
-        }
-        return 0;
-    }
-    if (g_taskbar_created && msg == g_taskbar_created) {
-        tray_add();
-        return 0;
-    }
     switch (msg) {
     case WM_CREATE: {
-        APPBARDATA abd;
-        memset(&abd, 0, sizeof(abd));
-        abd.cbSize = sizeof(abd);
-        abd.hWnd = hwnd;
-        abd.uCallbackMessage = WM_APPBAR;
-        SHAppBarMessage(ABM_NEW, &abd);
-
         g_edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_LEFT,
                                  0, 0, 10, 10, hwnd, (HMENU)IDC_BAR_EDIT, g_hinst, NULL);
         SendMessageW(g_edit, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
@@ -686,6 +761,39 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case WM_DESTROY: {
+        /* 底边栏窗口可被销毁重建（explorer 重启会连带销毁子窗口），常驻逻辑在 g_app */
+        if (hwnd == g_bar) {
+            g_bar = NULL;
+            g_edit = NULL;
+            g_result = NULL;
+            g_embedded = 0;
+            g_taskbar = NULL;
+            g_appbar_registered = 0;
+        }
+        return 0;
+    }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+/* ==================== 常驻消息窗（托盘 / 定时器 / AppBar 回调 / 任务栏重建） ==================== */
+static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_APPBAR) {
+        if (wp == ABN_POSCHANGED && g_bar && !g_embedded) {
+            appbar_dock(g_bar);
+            if (g_panel_visible) panel_place();
+        }
+        return 0;
+    }
+    if (g_taskbar_created && msg == g_taskbar_created) {
+        /* explorer 重启后任务栏窗口重建：旧底边栏已随之销毁，这里重新挂上 */
+        bar_close();
+        bar_open();
+        tray_add();
+        return 0;
+    }
+    switch (msg) {
     case WM_TRAY:
         if (LOWORD(lp) == WM_LBUTTONUP) toggle_panel();
         else if (LOWORD(lp) == WM_RBUTTONUP) show_menu();
@@ -694,10 +802,17 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == TIMER_TICK) {
             if (g_copied_tick && GetTickCount() - g_copied_tick >= 1200) {
                 g_copied_tick = 0;
-                InvalidateRect(hwnd, NULL, FALSE);
+                if (g_bar) InvalidateRect(g_bar, NULL, FALSE);
             }
             if (g_panel_visible) {
                 HWND fg = GetForegroundWindow();
+                if (fg && IsChild(g_taskbar, fg)) {
+                    /* 点在任务栏上：点在我们条内则保留，点任务栏别处则收起 */
+                    POINT pt;
+                    RECT br;
+                    GetCursorPos(&pt);
+                    if (g_bar && GetWindowRect(g_bar, &br) && PtInRect(&br, pt)) fg = g_panel;
+                }
                 if (fg && fg != g_panel && fg != g_bar && !IsChild(g_panel, fg))
                     hide_panel();
             } else if (g_controller && g_last_hide_tick &&
@@ -709,11 +824,15 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_DESTROY: {
         KillTimer(hwnd, TIMER_TICK);
-        APPBARDATA abd;
-        memset(&abd, 0, sizeof(abd));
-        abd.cbSize = sizeof(abd);
-        abd.hWnd = hwnd;
-        SHAppBarMessage(ABM_REMOVE, &abd);
+        if (g_appbar_registered && g_bar) {
+            APPBARDATA abd;
+            memset(&abd, 0, sizeof(abd));
+            abd.cbSize = sizeof(abd);
+            abd.hWnd = g_bar;
+            SHAppBarMessage(ABM_REMOVE, &abd);
+            g_appbar_registered = 0;
+        }
+        bar_close();
         if (g_nid.hWnd) {
             Shell_NotifyIconW(NIM_DELETE, &g_nid);
             g_nid.hWnd = NULL;
@@ -805,10 +924,11 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 /* ==================== 托盘 / 菜单 ==================== */
 void tray_add(void) {
-    if (!g_bar) return;
+    if (!g_app) return;
+    if (g_nid.hWnd) Shell_NotifyIconW(NIM_DELETE, &g_nid);
     memset(&g_nid, 0, sizeof(g_nid));
     g_nid.cbSize = sizeof(g_nid);
-    g_nid.hWnd = g_bar;
+    g_nid.hWnd = g_app;
     g_nid.uID = 1;
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
@@ -827,15 +947,16 @@ static void show_menu(void) {
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"\u9000\u51fa");
     POINT pt;
     GetCursorPos(&pt);
-    SetForegroundWindow(g_bar);
+    HWND owner = g_app ? g_app : g_bar;
+    SetForegroundWindow(owner);
     int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN,
-                             pt.x, pt.y, 0, g_bar, NULL);
+                             pt.x, pt.y, 0, owner, NULL);
     DestroyMenu(m);
-    PostMessageW(g_bar, WM_NULL, 0, 0);
+    PostMessageW(owner, WM_NULL, 0, 0);
     switch (cmd) {
     case IDM_TOGGLE: toggle_panel(); break;
     case IDM_AUTOSTART: autostart_set(!autostart_get()); break;
-    case IDM_EXIT: PostMessageW(g_bar, WM_CLOSE, 0, 0); break;
+    case IDM_EXIT: PostMessageW(owner, WM_CLOSE, 0, 0); break;
     }
 }
 
@@ -888,23 +1009,29 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     wc.lpszClassName = L"ExcelCalcBar";
     RegisterClassW(&wc);
 
+    wc.lpfnWndProc = app_proc;
+    wc.style = 0;
+    wc.hbrBackground = NULL;
+    wc.lpszClassName = L"ExcelCalcApp";
+    RegisterClassW(&wc);
+
     wc.lpfnWndProc = panel_proc;
     wc.style = CS_DBLCLKS;
     wc.hbrBackground = NULL;
     wc.lpszClassName = L"ExcelCalcPanel";
     RegisterClassW(&wc);
 
-    g_bar = CreateWindowExW(WS_EX_TOOLWINDOW, L"ExcelCalcBar", L"Excel \u8ba1\u7b97\u5668",
-                            WS_POPUP, 0, 0, 300, DP(BAR_H), NULL, NULL, hInst, NULL);
-    if (!g_bar) return 1;
+    /* 常驻消息窗：不显示、不进任务栏；负责托盘、定时器与任务栏重建 */
+    g_app = CreateWindowExW(WS_EX_TOOLWINDOW, L"ExcelCalcApp", L"Excel \u8ba1\u7b97\u5668",
+                            WS_POPUP, 0, 0, 0, 0, NULL, NULL, hInst, NULL);
+    if (!g_app) return 1;
 
     g_panel = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"ExcelCalcPanel", L"Excel \u8ba1\u7b97\u5668",
                               WS_POPUP, 0, 0, 10, 10, NULL, NULL, hInst, NULL);
 
-    appbar_dock(g_bar);
+    bar_open();
     tray_add();
-    SetTimer(g_bar, TIMER_TICK, 300, NULL);
-    ShowWindow(g_bar, SW_SHOWNOACTIVATE);
+    SetTimer(g_app, TIMER_TICK, 300, NULL);
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
