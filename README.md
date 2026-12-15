@@ -85,7 +85,7 @@ dist/ExcelCalc-v4.zip 发布包
 
 ## 许可
 
-本项目以 [MIT License](LICENSE) 开源。
+本项目自身代码以 [MIT License](LICENSE) 开源。所依赖的第三方组件（Luckysheet、SheetJS、jQuery、WebView2 SDK）保留其原许可，版权声明与许可全文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ---
 
