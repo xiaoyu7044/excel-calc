@@ -22,6 +22,8 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <shlwapi.h>
+#include <commdlg.h>
 #include <wchar.h>
 #include <wctype.h>
 #include <stdio.h>
@@ -32,8 +34,8 @@
 
 /* ---------------- 常量 ---------------- */
 #define BAR_H 40
-#define POP_W 380
-#define POP_H 520
+#define POP_W 460
+#define POP_H 560
 #define IDLE_RELEASE_MS (5 * 60 * 1000)
 #define IDC_BAR_EDIT 101
 #define IDC_BAR_RESULT 102
@@ -44,21 +46,33 @@
 
 #define WM_TRAY (WM_APP + 1)
 #define WM_APPBAR (WM_APP + 2)
+#define WM_APP_SAVE (WM_APP + 3)
 #define TIMER_TICK 1
 
-/* 颜色 */
-#define CLR_BAR      RGB(22, 34, 52)
-#define CLR_BAR_EDIT RGB(32, 46, 68)
-#define CLR_RESULT   RGB(120, 200, 255)
-#define CLR_BORDER   RGB(58, 78, 110)
-#define CLR_TEXT     RGB(200, 214, 235)
-#define CLR_OK       RGB(120, 230, 150)
+/* ---------------- 主题（跟随 Windows 任务栏深浅色 + 系统强调色） ---------------- */
+typedef struct {
+    int dark;
+    COLORREF bar;          /* 任务栏底色 */
+    COLORREF edit_bg;      /* 输入框底色 */
+    COLORREF edit_border;
+    COLORREF text;
+    COLORREF muted;
+    COLORREF border;
+    COLORREF hover;        /* 按钮悬停底色（任务栏按钮同款） */
+    COLORREF accent;       /* 系统强调色 */
+    COLORREF ok;           /* 「已复制」提示 */
+    COLORREF panel_bg;
+    COLORREF panel_border;
+} Theme;
+static Theme g_theme;
+static HBRUSH g_br_bar, g_br_edit;
 
 /* 底边栏各区域宽度（96dpi） */
-#define RES_W 150
+#define TBL_W 30
+#define RES_W 136
 #define COPY_W 52
 #define MENU_W 30
-#define BAR_W 460 /* 嵌入任务栏时的逻辑宽度 */
+#define BAR_W 460 /* 嵌入/覆盖任务栏时的逻辑宽度 */
 
 /* ---------------- 全局 ---------------- */
 static HINSTANCE g_hinst;
@@ -66,7 +80,6 @@ static HWND g_app; /* 隐藏的常驻消息窗（托盘/定时器/任务栏重�
 static HWND g_bar, g_panel;
 static HWND g_edit, g_result;
 static WNDPROC g_edit_old;
-static HBRUSH g_br_bar, g_br_edit;
 static int g_dpi = 96;
 static int g_embedded = 0;         /* 1 = 已嵌进任务栏 */
 static int g_overlay = 0;          /* 1 = 顶层置顶窗盖在任务栏条带上（Win11 XAML 任务栏用） */
@@ -79,6 +92,12 @@ static UINT g_taskbar_created = 0;
 static NOTIFYICONDATAW g_nid;
 static wchar_t g_last_result[96] = L"";
 static wchar_t g_page[MAX_PATH * 2];
+static wchar_t g_page_url[MAX_PATH * 6];
+static int g_hover = 0;             /* 0 无 / 1 表格 / 2 复制 / 3 菜单 */
+static int g_tracking = 0;          /* TrackMouseEvent 已注册 */
+static wchar_t *g_pend_b64 = NULL;  /* 待保存的 xlsx base64（由页面消息排队到消息循环里处理） */
+static wchar_t g_pend_name[128] = L"";
+static int g_timer_div = 0;
 
 /* WebView2 */
 typedef HRESULT (STDMETHODCALLTYPE *CreateEnvFn)(
@@ -103,6 +122,119 @@ static void bar_close(void);
 void tray_add(void);
 
 static int DP(int v) { return MulDiv(v, g_dpi, 96); }
+
+/* ==================== 主题 ==================== */
+static int reg_read_dword(const wchar_t *sub, const wchar_t *name, DWORD *out) {
+    HKEY k;
+    DWORD v = 0, sz = sizeof(v), type = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, sub, 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
+    LONG r = RegQueryValueExW(k, name, NULL, &type, (BYTE *)&v, &sz);
+    RegCloseKey(k);
+    if (r != ERROR_SUCCESS || type != REG_DWORD) return 0;
+    *out = v;
+    return 1;
+}
+
+static int color_lum(COLORREF c) {
+    return (GetRValue(c) * 299 + GetGValue(c) * 587 + GetBValue(c) * 114) / 1000;
+}
+
+/* 强调色直接当文字色时保证对比度：深色主题提亮、浅色主题压暗 */
+static COLORREF accent_text_color(void) {
+    COLORREF a = g_theme.accent;
+    int r = GetRValue(a), g = GetGValue(a), b = GetBValue(a);
+    if (g_theme.dark) {
+        while ((r * 299 + g * 587 + b * 114) / 1000 < 150) {
+            r += (255 - r + 2) / 3; g += (255 - g + 2) / 3; b += (255 - b + 2) / 3;
+        }
+    } else {
+        while ((r * 299 + g * 587 + b * 114) / 1000 > 110) {
+            r = r * 3 / 4; g = g * 3 / 4; b = b * 3 / 4;
+        }
+    }
+    return RGB(r, g, b);
+}
+
+static void theme_load(void) {
+    DWORD light = 1;
+    if (!reg_read_dword(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"SystemUsesLightTheme", &light))
+        light = 1;
+    int dark = (light == 0);
+
+    /* 系统强调色：HKCU\Software\Microsoft\Windows\DWM\AccentColor = 0xAABBGGRR */
+    COLORREF accent = RGB(0, 120, 212);
+    DWORD acc = 0;
+    if (reg_read_dword(L"Software\\Microsoft\\Windows\\DWM", L"AccentColor", &acc)) {
+        int r = acc & 0xFF, g = (acc >> 8) & 0xFF, b = (acc >> 16) & 0xFF;
+        if ((r | g | b) && !(r == g && g == b && r > 200)) accent = RGB(r, g, b);
+    }
+
+    Theme t;
+    memset(&t, 0, sizeof(t));
+    t.dark = dark;
+    t.accent = accent;
+    if (dark) {
+        t.bar = RGB(32, 32, 32);
+        t.edit_bg = RGB(43, 43, 43);
+        t.edit_border = RGB(66, 66, 66);
+        t.text = RGB(255, 255, 255);
+        t.muted = RGB(160, 160, 160);
+        t.border = RGB(56, 56, 56);
+        t.hover = RGB(58, 58, 58);
+        t.ok = RGB(108, 203, 95);
+        t.panel_bg = RGB(32, 32, 32);
+        t.panel_border = RGB(72, 72, 72);
+    } else {
+        t.bar = RGB(243, 243, 243);
+        t.edit_bg = RGB(255, 255, 255);
+        t.edit_border = RGB(205, 205, 205);
+        t.text = RGB(26, 26, 26);
+        t.muted = RGB(95, 95, 95);
+        t.border = RGB(216, 216, 216);
+        t.hover = RGB(229, 229, 229);
+        t.ok = RGB(16, 124, 16);
+        t.panel_bg = RGB(243, 243, 243);
+        t.panel_border = RGB(200, 200, 200);
+    }
+    g_theme = t;
+}
+
+static void brushes_update(void) {
+    HBRUSH nb = CreateSolidBrush(g_theme.bar);
+    HBRUSH ne = CreateSolidBrush(g_theme.edit_bg);
+    if (g_br_bar) DeleteObject(g_br_bar);
+    if (g_br_edit) DeleteObject(g_br_edit);
+    g_br_bar = nb;
+    g_br_edit = ne;
+}
+
+/* 前向声明（主题同步到页面） */
+static void webview_exec(const wchar_t *js);
+
+static void theme_push_page(void) {
+    wchar_t js[160];
+    swprintf(js, 160, L"window.__setTheme && window.__setTheme(%d,\"%02x%02x%02x\")",
+             g_theme.dark,
+             GetRValue(g_theme.accent), GetGValue(g_theme.accent), GetBValue(g_theme.accent));
+    webview_exec(js);
+}
+
+static int theme_refresh(void) {
+    Theme old = g_theme;
+    theme_load();
+    if (memcmp(&old, &g_theme, sizeof(Theme)) == 0) return 0;
+    brushes_update();
+    if (g_bar) {
+        InvalidateRect(g_bar, NULL, TRUE);
+        if (g_edit) InvalidateRect(g_edit, NULL, TRUE);
+        if (g_result) InvalidateRect(g_result, NULL, TRUE);
+    }
+    if (g_panel) InvalidateRect(g_panel, NULL, TRUE);
+    theme_push_page();
+    return 1;
+}
+
 
 /* ==================== 算式解析 ==================== */
 /* ==== EXPR PARSER (START) ==== */
@@ -250,6 +382,16 @@ static void init_paths(void) {
     wchar_t *slash = wcsrchr(dir, L'\\');
     if (slash) *(slash + 1) = 0;
     swprintf(g_page, MAX_PATH * 2, L"%lsapp\\index.html", dir);
+    g_page_url[0] = 0;
+    {
+        DWORD cch = MAX_PATH * 6;
+        wchar_t tmp[MAX_PATH * 6];
+        if (SUCCEEDED(UrlCreateFromPathW(g_page, tmp, &cch, 0)))
+            wcsncpy(g_page_url, tmp, MAX_PATH * 6 - 1);
+        else
+            swprintf(g_page_url, MAX_PATH * 6, L"file:///%ls", g_page);
+        g_page_url[MAX_PATH * 6 - 1] = 0;
+    }
 }
 
 static int autostart_get(void) {
@@ -336,6 +478,53 @@ static HRESULT STDMETHODCALLTYPE ctrl_qry(struct CtrlHandler *s, REFIID iid, voi
     return E_NOINTERFACE;
 }
 
+/* ExecuteScript 完成回调（结果不用，只需一个合法 COM 对象） */
+struct ExecHandler { const void **vtbl; long refs; };
+static HRESULT STDMETHODCALLTYPE ex_qry(struct ExecHandler *s, REFIID iid, void **out);
+static ULONG STDMETHODCALLTYPE ex_add(struct ExecHandler *s) { return (ULONG)++s->refs; }
+static ULONG STDMETHODCALLTYPE ex_rel(struct ExecHandler *s) { return (ULONG)--s->refs; }
+static HRESULT STDMETHODCALLTYPE ex_inv(struct ExecHandler *s, HRESULT hr, LPCWSTR json) {
+    (void)s; (void)hr; (void)json;
+    return S_OK;
+}
+static const void *exec_vtbl[4] = { (const void *)ex_qry, (const void *)ex_add,
+                                    (const void *)ex_rel, (const void *)ex_inv };
+static HRESULT STDMETHODCALLTYPE ex_qry(struct ExecHandler *s, REFIID iid, void **out) {
+    static const GUID IID_IU = { 0, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    if (!out) return E_POINTER;
+    if (memcmp(iid, &IID_IU, sizeof(GUID)) == 0) { *out = s; ex_add(s); return S_OK; }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static struct ExecHandler g_exech = { exec_vtbl, 1 };
+
+/* WebMessageReceived：页面 → 宿主（取主题 / 保存 xlsx） */
+static void handle_web_message(const wchar_t *msg);
+struct MsgHandler { const void **vtbl; long refs; };
+static HRESULT STDMETHODCALLTYPE ms_qry(struct MsgHandler *s, REFIID iid, void **out);
+static ULONG STDMETHODCALLTYPE ms_add(struct MsgHandler *s) { return (ULONG)++s->refs; }
+static ULONG STDMETHODCALLTYPE ms_rel(struct MsgHandler *s) { return (ULONG)--s->refs; }
+static HRESULT STDMETHODCALLTYPE ms_inv(struct MsgHandler *s, ICoreWebView2 *sender,
+                                        ICoreWebView2WebMessageReceivedEventArgs *args) {
+    (void)s; (void)sender;
+    LPWSTR msg = NULL;
+    if (args && SUCCEEDED(args->lpVtbl->TryGetWebMessageAsString(args, &msg)) && msg) {
+        handle_web_message(msg);
+        CoTaskMemFree(msg);
+    }
+    return S_OK;
+}
+static const void *msg_vtbl[4] = { (const void *)ms_qry, (const void *)ms_add,
+                                   (const void *)ms_rel, (const void *)ms_inv };
+static HRESULT STDMETHODCALLTYPE ms_qry(struct MsgHandler *s, REFIID iid, void **out) {
+    static const GUID IID_IU = { 0, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    if (!out) return E_POINTER;
+    if (memcmp(iid, &IID_IU, sizeof(GUID)) == 0) { *out = s; ms_add(s); return S_OK; }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static struct MsgHandler g_msgh = { msg_vtbl, 1 };
+
 /* 等待异步回调（必须泵消息，否则 STA 回调永远不到） */
 static BOOL pump_until(HANDLE ev, DWORD timeout_ms) {
     DWORD t0 = GetTickCount();
@@ -381,6 +570,140 @@ static void release_webview(void) {
         g_controller->lpVtbl->Close(g_controller);
         g_controller->lpVtbl->Release(g_controller);
         g_controller = NULL;
+    }
+}
+
+static void webview_exec(const wchar_t *js) {
+    if (!g_webview || !js) return;
+    g_webview->lpVtbl->ExecuteScript(g_webview, js,
+        (ICoreWebView2ExecuteScriptCompletedHandler *)&g_exech);
+}
+
+/* ---------- 保存 xlsx（页面 base64 → 另存为对话框 → 写文件 → 回执给页面） ---------- */
+static int b64val(wchar_t c) {
+    if (c >= L'A' && c <= L'Z') return (int)(c - L'A');
+    if (c >= L'a' && c <= L'z') return (int)(c - L'a') + 26;
+    if (c >= L'0' && c <= L'9') return (int)(c - L'0') + 52;
+    if (c == L'+') return 62;
+    if (c == L'/') return 63;
+    return -1;
+}
+
+static unsigned char *b64_decode(const wchar_t *s, size_t *outlen) {
+    size_t n = wcslen(s);
+    unsigned char *out = (unsigned char *)malloc(n / 4 * 3 + 8);
+    if (!out) return NULL;
+    size_t o = 0;
+    int acc = 0, bits = 0;
+    for (size_t i = 0; i < n; i++) {
+        wchar_t c = s[i];
+        if (c == L'=') break;
+        int v = b64val(c);
+        if (v < 0) continue;
+        acc = ((acc << 6) | v) & 0xFFFFFF;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out[o++] = (unsigned char)((acc >> bits) & 0xFF);
+        }
+    }
+    *outlen = o;
+    return out;
+}
+
+static void js_escape(const wchar_t *in, wchar_t *out, size_t cch) {
+    size_t o = 0;
+    for (; in && *in && o + 3 < cch; in++) {
+        wchar_t c = *in;
+        if (c == L'\\' || c == L'"') {
+            out[o++] = L'\\';
+            out[o++] = c;
+        } else if (c == L'\n' || c == L'\r' || c == L'\t') {
+            out[o++] = L' ';
+        } else {
+            out[o++] = c;
+        }
+    }
+    out[o] = 0;
+}
+
+static void save_feedback(int ok, const wchar_t *text) {
+    wchar_t esc[1200], js[1400];
+    js_escape(text ? text : L"", esc, 1200);
+    swprintf(js, 1400, L"window.__onSaveResult && window.__onSaveResult(%d,\"%ls\")", ok, esc);
+    webview_exec(js);
+}
+
+static void do_save_pending(void) {
+    if (!g_pend_b64) return;
+    size_t len = 0;
+    unsigned char *bytes = b64_decode(g_pend_b64, &len);
+    free(g_pend_b64);
+    g_pend_b64 = NULL;
+    if (!bytes || len == 0) {
+        free(bytes);
+        save_feedback(0, L"导出内容为空");
+        return;
+    }
+
+    wchar_t file[MAX_PATH * 2];
+    wcsncpy(file, g_pend_name[0] ? g_pend_name : L"计算表.xlsx", MAX_PATH * 2 - 1);
+    file[MAX_PATH * 2 - 1] = 0;
+
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_panel ? g_panel : NULL;
+    ofn.lpstrFilter = L"Excel 工作簿 (*.xlsx)\0*.xlsx\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH * 2;
+    ofn.lpstrDefExt = L"xlsx";
+    ofn.lpstrTitle = L"保存为 Excel 文件";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetSaveFileNameW(&ofn)) {
+        free(bytes);
+        save_feedback(0, L"已取消保存");
+        return;
+    }
+
+    int ok = 0;
+    HANDLE f = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        if (WriteFile(f, bytes, (DWORD)len, &written, NULL) && written == (DWORD)len) ok = 1;
+        CloseHandle(f);
+    }
+    free(bytes);
+    wchar_t msg[600];
+    if (ok) swprintf(msg, 600, L"已保存：%ls", file);
+    else swprintf(msg, 600, L"保存失败，无法写入：%ls", file);
+    save_feedback(ok, msg);
+}
+
+static void handle_web_message(const wchar_t *msg) {
+    if (!msg) return;
+    if (!wcscmp(msg, L"get-theme")) {
+        theme_push_page();
+        return;
+    }
+    if (wcsncmp(msg, L"save-xlsx|", 10) == 0) {
+        const wchar_t *p = msg + 10;
+        const wchar_t *sep = wcschr(p, L'|');
+        if (!sep) return;
+        size_t nl = (size_t)(sep - p);
+        if (nl >= 128) nl = 127;
+        wcsncpy(g_pend_name, p, nl);
+        g_pend_name[nl] = 0;
+        const wchar_t *data = sep + 1;
+        size_t dl = wcslen(data);
+        wchar_t *copy = (wchar_t *)malloc((dl + 1) * sizeof(wchar_t));
+        if (!copy) return;
+        memcpy(copy, data, (dl + 1) * sizeof(wchar_t));
+        free(g_pend_b64);
+        g_pend_b64 = copy;
+        if (g_app) PostMessageW(g_app, WM_APP_SAVE, 0, 0);
+        return;
     }
 }
 
@@ -471,7 +794,15 @@ static int ensure_webview(void) {
         set_mem_level(0);
     else
         g_webview19 = NULL;
-    g_webview->lpVtbl->Navigate(g_webview, g_page);
+    {
+        EventRegistrationToken tok;
+        memset(&tok, 0, sizeof(tok));
+        g_webview->lpVtbl->add_WebMessageReceived(g_webview,
+            (ICoreWebView2WebMessageReceivedEventHandler *)&g_msgh, &tok);
+    }
+    /* 必须给合法的 file:/// URL；裸 Windows 路径 Navigate 会静默失败 → 面板空白 */
+    if (!g_page_url[0]) swprintf(g_page_url, MAX_PATH * 6, L"file:///%ls", g_page);
+    g_webview->lpVtbl->Navigate(g_webview, g_page_url);
     resize_webview();
     ok = 1;
 
@@ -501,14 +832,23 @@ static void copy_to_clipboard(HWND h, const wchar_t *s) {
 }
 
 /* ==================== 底边栏（AppBar） ==================== */
-static void bar_geom(int w, int *edit_x, int *edit_w, int *res_x) {
-    *edit_x = DP(8);
+static void bar_geom(int w, int *tbl_x, int *edit_x, int *edit_w, int *res_x) {
+    *tbl_x = DP(4);
+    *edit_x = *tbl_x + DP(TBL_W) + DP(4);
     int res_w = DP(RES_W);
     int copy_w = DP(COPY_W);
     int menu_w = DP(MENU_W);
     *res_x = w - menu_w - copy_w - DP(4) - res_w;
     *edit_w = *res_x - DP(6) - *edit_x;
-    if (*edit_w < DP(80)) *edit_w = DP(80);
+    if (*edit_w < DP(50)) *edit_w = DP(50);
+}
+
+/* 悬停命中：1=表格 2=复制 3=菜单 0=其它 */
+static int bar_hit_button(int w, int x) {
+    if (x >= w - DP(MENU_W)) return 3;
+    if (x >= w - DP(MENU_W) - DP(COPY_W)) return 2;
+    if (x >= DP(4) && x < DP(4) + DP(TBL_W)) return 1;
+    return 0;
 }
 
 static void bar_layout(void) {
@@ -516,10 +856,24 @@ static void bar_layout(void) {
     RECT rc;
     GetClientRect(g_bar, &rc);
     int w = rc.right, h = rc.bottom;
-    int edit_x, edit_w, res_x;
-    bar_geom(w, &edit_x, &edit_w, &res_x);
+    int tbl_x, edit_x, edit_w, res_x;
+    bar_geom(w, &tbl_x, &edit_x, &edit_w, &res_x);
     MoveWindow(g_edit, edit_x, DP(7), edit_w, h - DP(14), TRUE);
     MoveWindow(g_result, res_x, DP(8), DP(RES_W), h - DP(16), TRUE);
+}
+
+/* 覆盖任务栏时做 Win11 任务栏同款圆角（嵌进任务栏时保持直角条带） */
+static void bar_round_region(void) {
+    if (!g_bar) return;
+    RECT rc;
+    GetClientRect(g_bar, &rc);
+    if (g_overlay && rc.right > 0 && rc.bottom > 0) {
+        int r = DP(16);
+        HRGN rgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, r, r);
+        if (rgn) SetWindowRgn(g_bar, rgn, TRUE);
+    } else {
+        SetWindowRgn(g_bar, NULL, TRUE);
+    }
 }
 
 /* AppBar：贴住主屏底边（任务栏那一侧），Windows 会自动把它排在任务栏上方并让出工作区 */
@@ -682,10 +1036,12 @@ static void overlay_update(void) {
         POINT c = { (want.left + want.right) / 2, (want.top + want.bottom) / 2 };
         HWND under = WindowFromPoint(c);
         int covered = under && under != g_bar && !IsChild(g_bar, under);
-        if (!same || !IsWindowVisible(g_bar) || covered)
+        if (!same || !IsWindowVisible(g_bar) || covered) {
             SetWindowPos(g_bar, HWND_TOPMOST, want.left, want.top,
                          want.right - want.left, want.bottom - want.top,
                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            bar_round_region();
+        }
     } else if (IsWindowVisible(g_bar)) {
         ShowWindow(g_bar, SW_HIDE);
     }
@@ -695,7 +1051,10 @@ static void bar_attach(void) {
     if (!g_bar) return;
     HWND tb = FindWindowW(L"Shell_TrayWnd", NULL);
     if (tb) {
-        if (!taskbar_is_xaml(tb) && taskbar_try_embed(g_bar)) return;
+        if (!taskbar_is_xaml(tb) && taskbar_try_embed(g_bar)) {
+            bar_round_region();
+            return;
+        }
         RECT want;
         if (overlay_rect(tb, &want)) {
             g_overlay = 1;
@@ -703,6 +1062,7 @@ static void bar_attach(void) {
             SetWindowPos(g_bar, HWND_TOPMOST, want.left, want.top,
                          want.right - want.left, want.bottom - want.top,
                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            bar_round_region();
             return;
         }
     }
@@ -782,28 +1142,77 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return CallWindowProcW(g_edit_old, h, msg, wp, lp);
 }
 
+static void fill_round(HDC dc, RECT *r, COLORREF fill, int radius, int border, COLORREF border_color) {
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen = border ? CreatePen(PS_SOLID, 1, border_color) : (HPEN)GetStockObject(NULL_PEN);
+    HGDIOBJ ob = SelectObject(dc, br);
+    HGDIOBJ op = SelectObject(dc, pen);
+    RoundRect(dc, r->left, r->top, r->right, r->bottom, radius, radius);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    if (border) DeleteObject(pen);
+    DeleteObject(br);
+}
+
 static void bar_paint(HDC dc, int w, int h) {
     RECT rc = { 0, 0, w, h };
     FillRect(dc, &rc, g_br_bar);
     SetBkMode(dc, TRANSPARENT);
 
+    int tbl_x, edit_x, edit_w, res_x;
+    bar_geom(w, &tbl_x, &edit_x, &edit_w, &res_x);
+    int copy_w = DP(COPY_W), menu_w = DP(MENU_W);
+    int copy_x = w - menu_w - copy_w;
+    int copied = g_copied_tick && (GetTickCount() - g_copied_tick < 1200);
+
+    /* 输入框底衬：圆角深/浅底，和任务栏搜索框一致 */
+    RECT er = { edit_x - DP(5), DP(6), edit_x + edit_w + DP(5), h - DP(6) };
+    fill_round(dc, &er, g_theme.edit_bg, DP(12), 1, g_theme.edit_border);
+
+    /* 悬停底色（任务栏按钮 hover 同款） */
+    if (g_hover) {
+        RECT hr;
+        if (g_hover == 1) { hr.left = tbl_x; hr.right = tbl_x + DP(TBL_W); }
+        else if (g_hover == 2) { hr.left = copy_x; hr.right = copy_x + copy_w; }
+        else { hr.left = w - menu_w; hr.right = w; }
+        hr.top = DP(5); hr.bottom = h - DP(5);
+        fill_round(dc, &hr, g_theme.hover, DP(10), 0, 0);
+    }
+
+    /* 左侧「表格」按钮：3x3 网格图标，点击开合表格面板 */
+    int cx = tbl_x + DP(TBL_W) / 2;
+    int cy = h / 2 - (g_panel_visible ? DP(2) : 0);
+    int cell = DP(4), gap = DP(2);
+    int total = cell * 3 + gap * 2;
+    int ox = cx - total / 2, oy = cy - total / 2;
+    HBRUSH ib = CreateSolidBrush(g_panel_visible ? g_theme.accent : g_theme.text);
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) {
+            RECT cr = { ox + c * (cell + gap), oy + r * (cell + gap),
+                        ox + c * (cell + gap) + cell, oy + r * (cell + gap) + cell };
+            FillRect(dc, &cr, ib);
+        }
+    }
+    DeleteObject(ib);
+
+    /* 面板打开：按钮下方强调色指示条（任务栏活动应用同款） */
+    if (g_panel_visible) {
+        RECT ar = { cx - DP(8), h - DP(5), cx + DP(8), h - DP(3) };
+        fill_round(dc, &ar, g_theme.accent, DP(3), 0, 0);
+    }
+
     HFONT f = CreateFontW(-DP(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                           0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei");
     HGDIOBJ old = SelectObject(dc, f);
 
-    int copy_w = DP(COPY_W);
-    int menu_w = DP(MENU_W);
-    int copy_x = w - menu_w - copy_w;
-    int copied = g_copied_tick && (GetTickCount() - g_copied_tick < 1200);
-
     /* 复制按钮 */
-    SetTextColor(dc, copied ? CLR_OK : CLR_TEXT);
+    SetTextColor(dc, copied ? g_theme.ok : g_theme.text);
     RECT cr = { copy_x, 0, copy_x + copy_w, h };
     DrawTextW(dc, copied ? L"\u5df2\u590d\u5236" : L"\u590d\u5236", -1, &cr,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     /* 右侧 ≡ */
-    SetTextColor(dc, CLR_TEXT);
+    SetTextColor(dc, g_theme.text);
     RECT mr = { w - menu_w, 0, w, h };
     DrawTextW(dc, L"\u2261", -1, &mr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
@@ -811,10 +1220,11 @@ static void bar_paint(HDC dc, int w, int h) {
     DeleteObject(f);
 
     /* 边框 */
-    HPEN pen = CreatePen(PS_SOLID, 1, CLR_BORDER);
+    HPEN pen = CreatePen(PS_SOLID, 1, g_theme.border);
     HGDIOBJ oldpen = SelectObject(dc, pen);
     HGDIOBJ oldbr = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    Rectangle(dc, 0, 0, w, h);
+    if (g_overlay) RoundRect(dc, 0, 0, w, h, DP(16), DP(16));
+    else Rectangle(dc, 0, 0, w, h);
     SelectObject(dc, oldpen);
     SelectObject(dc, oldbr);
     DeleteObject(pen);
@@ -846,34 +1256,69 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CTLCOLOREDIT: {
         HDC dc = (HDC)wp;
-        SetTextColor(dc, RGB(240, 246, 255));
-        SetBkColor(dc, CLR_BAR_EDIT);
+        SetTextColor(dc, g_theme.text);
+        SetBkColor(dc, g_theme.edit_bg);
         return (LRESULT)g_br_edit;
     }
     case WM_CTLCOLORSTATIC: {
         HDC dc = (HDC)wp;
-        SetTextColor(dc, CLR_RESULT);
-        SetBkColor(dc, CLR_BAR);
+        SetTextColor(dc, accent_text_color());
+        SetBkColor(dc, g_theme.bar);
         return (LRESULT)g_br_bar;
     }
+    case WM_MOUSEMOVE: {
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        int hv = bar_hit_button(rc.right, GET_X_LPARAM(lp));
+        if (hv != g_hover) {
+            g_hover = hv;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        if (!g_tracking) {
+            TRACKMOUSEEVENT tme;
+            memset(&tme, 0, sizeof(tme));
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd;
+            TrackMouseEvent(&tme);
+            g_tracking = 1;
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        g_tracking = 0;
+        if (g_hover) {
+            g_hover = 0;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
     case WM_LBUTTONDOWN: {
         int x = GET_X_LPARAM(lp);
         RECT rc;
         GetClientRect(hwnd, &rc);
-        int edit_x, edit_w, res_x;
-        bar_geom(rc.right, &edit_x, &edit_w, &res_x);
+        int tbl_x, edit_x, edit_w, res_x;
+        bar_geom(rc.right, &tbl_x, &edit_x, &edit_w, &res_x);
         int copy_x = rc.right - DP(MENU_W) - DP(COPY_W);
         if (x >= rc.right - DP(MENU_W)) {
             show_menu();
         } else if (x >= copy_x) {
             do_copy();
+        } else if (x >= tbl_x && x < tbl_x + DP(TBL_W)) {
+            toggle_panel(); /* 表格按钮 */
         } else if (x >= res_x) {
-            do_copy(); /* 点结果也复制 */
+            toggle_panel(); /* 点结果区也开合表格（复制有专门按钮，且回车已自动复制） */
         } else {
-            toggle_panel(); /* 点底边栏空白处开合网格 */
+            toggle_panel();
         }
         return 0;
     }
+    case WM_SETTINGCHANGE:
+        if (!lp || !wcscmp((const wchar_t *)lp, L"ImmersiveColorSet")) theme_refresh();
+        return 0;
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+    case WM_THEMECHANGED:
+        theme_refresh();
+        return 0;
     case WM_DESTROY: {
         /* 底边栏窗口可被销毁重建（explorer 重启会连带销毁子窗口），常驻逻辑在 g_app */
         if (hwnd == g_bar) {
@@ -912,24 +1357,39 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (LOWORD(lp) == WM_LBUTTONUP) toggle_panel();
         else if (LOWORD(lp) == WM_RBUTTONUP) show_menu();
         return 0;
+    case WM_APP_SAVE:
+        do_save_pending();
+        return 0;
+    case WM_SETTINGCHANGE:
+        if (!lp || !wcscmp((const wchar_t *)lp, L"ImmersiveColorSet")) theme_refresh();
+        return 0;
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+    case WM_THEMECHANGED:
+        theme_refresh();
+        return 0;
     case WM_TIMER:
         if (wp == TIMER_TICK) {
             if (g_copied_tick && GetTickCount() - g_copied_tick >= 1200) {
                 g_copied_tick = 0;
                 if (g_bar) InvalidateRect(g_bar, NULL, FALSE);
             }
+            if (++g_timer_div >= 10) { /* 3 秒兜底轮询一次主题，防漏广播 */
+                g_timer_div = 0;
+                theme_refresh();
+            }
             if (g_overlay) overlay_update();
             if (g_panel_visible) {
                 HWND fg = GetForegroundWindow();
-                if (fg && IsChild(g_taskbar, fg)) {
+                int ours = fg && (fg == g_panel || fg == g_bar || IsChild(g_panel, fg) ||
+                                  (g_bar && IsChild(g_bar, fg)));
+                if (!ours && fg && IsChild(g_taskbar, fg)) {
                     /* 点在任务栏上：点在我们条内则保留，点任务栏别处则收起 */
                     POINT pt;
                     RECT br;
                     GetCursorPos(&pt);
-                    if (g_bar && GetWindowRect(g_bar, &br) && PtInRect(&br, pt)) fg = g_panel;
+                    if (g_bar && GetWindowRect(g_bar, &br) && PtInRect(&br, pt)) ours = 1;
                 }
-                if (fg && fg != g_panel && fg != g_bar && !IsChild(g_panel, fg))
-                    hide_panel();
+                if (fg && !ours) hide_panel();
             } else if (g_controller && g_last_hide_tick &&
                        GetTickCount() - g_last_hide_tick >= (DWORD)IDLE_RELEASE_MS) {
                 release_webview();
@@ -986,6 +1446,7 @@ static void hide_panel(void) {
     g_panel_visible = 0;
     g_last_hide_tick = GetTickCount();
     set_mem_level(1);
+    if (g_bar) InvalidateRect(g_bar, NULL, FALSE);
 }
 
 static void show_panel(void) {
@@ -998,6 +1459,8 @@ static void show_panel(void) {
         g_controller->lpVtbl->MoveFocus(g_controller, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     g_panel_visible = 1;
     set_mem_level(0);
+    if (g_bar) InvalidateRect(g_bar, NULL, FALSE);
+    theme_push_page();
 }
 
 static void toggle_panel(void) {
@@ -1013,10 +1476,10 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         HDC dc = BeginPaint(hwnd, &ps);
         RECT rc;
         GetClientRect(hwnd, &rc);
-        HBRUSH b = CreateSolidBrush(RGB(255, 255, 255));
+        HBRUSH b = CreateSolidBrush(g_theme.panel_bg);
         FillRect(dc, &rc, b);
         DeleteObject(b);
-        HPEN pen = CreatePen(PS_SOLID, 1, RGB(150, 165, 190));
+        HPEN pen = CreatePen(PS_SOLID, 1, g_theme.panel_border);
         HGDIOBJ op = SelectObject(dc, pen);
         HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
         Rectangle(dc, 0, 0, rc.right, rc.bottom);
@@ -1116,8 +1579,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
 
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 1;
 
-    g_br_bar = CreateSolidBrush(CLR_BAR);
-    g_br_edit = CreateSolidBrush(CLR_BAR_EDIT);
+    theme_load();
+    brushes_update();
     g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
 
     WNDCLASSEXW wc = { 0 };

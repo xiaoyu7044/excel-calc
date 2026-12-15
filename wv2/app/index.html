@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <title>Excel 计算器</title>
@@ -9,25 +9,115 @@
 <link rel="stylesheet" href="plugins/plugins.css">
 <link rel="stylesheet" href="assets/iconfont/iconfont.css">
 <style>
-  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
-  #luckysheet { margin: 0; padding: 0; position: absolute; width: 100%; height: 100%; left: 0; top: 0; }
-  #err { display: none; padding: 24px; font: 14px "Microsoft YaHei", sans-serif; color: #c0392b; }
+  :root {
+    --bg: #f3f3f3;
+    --fg: #1a1a1a;
+    --muted: #5f5f5f;
+    --border: #d6d6d6;
+    --accent: #0078d4;
+    --accent-fg: #ffffff;
+    --hover: #e5e5e5;
+  }
+  html[data-theme="dark"] {
+    --bg: #202020;
+    --fg: #ffffff;
+    --muted: #a0a0a0;
+    --border: #3a3a3a;
+    --hover: #333333;
+  }
+  @media (prefers-color-scheme: dark) {
+    html:not([data-theme]) { --bg: #202020; --fg: #ffffff; --muted: #a0a0a0; --border: #3a3a3a; --hover: #333333; }
+  }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+  #topbar {
+    position: absolute; left: 0; top: 0; right: 0; height: 38px; box-sizing: border-box;
+    display: flex; align-items: center; padding: 0 10px 0 12px;
+    background: var(--bg); color: var(--fg);
+    border-bottom: 1px solid var(--border);
+    font: 13px/1 "Microsoft YaHei", "Segoe UI", sans-serif;
+    user-select: none;
+  }
+  #title { font-weight: 600; letter-spacing: .5px; white-space: nowrap; }
+  #status { flex: 1; min-width: 0; margin: 0 10px; text-align: right; font-size: 12px;
+            color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #saveBtn {
+    flex: none; height: 26px; padding: 0 12px; border: none; border-radius: 4px;
+    background: var(--accent); color: var(--accent-fg);
+    font: 12.5px/1 "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  #saveBtn:hover { filter: brightness(1.08); }
+  #saveBtn:active { filter: brightness(0.92); }
+  #saveBtn:disabled { opacity: .55; }
+  #saveBtn svg { display: block; }
+  #luckysheet { margin: 0; padding: 0; position: absolute; width: 100%; height: calc(100% - 38px); left: 0; top: 38px; }
+  #err { display: none; padding: 24px; font: 14px "Microsoft YaHei", sans-serif; color: #c0392b; position: absolute; top: 38px; }
 </style>
 </head>
 <body>
+<div id="topbar">
+  <span id="title">计算表格</span>
+  <span id="status"></span>
+  <button id="saveBtn" type="button" title="保存为 Excel 文件 (.xlsx)">
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5v8.5"/><path d="M4.5 6.5L8 10l3.5-3.5"/><path d="M2 12.5v1.5h12v-1.5"/></svg>
+    <span>保存 Excel</span>
+  </button>
+</div>
 <div id="luckysheet"></div>
 <div id="err"></div>
 
 <script src="jquery.min.js"></script>
 <script src="luckysheet.umd.js"></script>
 <script src="plugins/js/plugin.js"></script>
+<script src="xlsx.full.min.js"></script>
 <script>
 (function () {
   var LS_KEY = 'excelcalc_sheet_v1';
 
+  /* ---------- 主题（宿主通过 __setTheme 注入；浏览器里用 prefers-color-scheme） ---------- */
+  function applyTheme(dark, accent) {
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    if (accent) {
+      var m = /^#?([0-9a-fA-F]{6})$/.exec(String(accent));
+      if (m) {
+        var h = m[1].toLowerCase();
+        var r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+        document.documentElement.style.setProperty('--accent', '#' + h);
+        document.documentElement.style.setProperty('--accent-fg', (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? '#000000' : '#ffffff');
+      }
+    }
+  }
+  window.__setTheme = function (dark, accent) { applyTheme(!!dark, accent); };
+  if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) applyTheme(true, null);
+
+  /* ---------- 状态条 ---------- */
+  var statusEl = document.getElementById('status');
+  function setStatus(text, isErr) {
+    statusEl.textContent = text || '';
+    statusEl.style.color = isErr ? '#c0392b' : '';
+  }
+
+  /* ---------- 表格数据 ---------- */
+  /* Luckysheet 默认不初始化 config 里的 merge/columnlen/rowlen：
+   * 缺了它们，合并单元格、调列宽会抛 "Cannot set properties of undefined" */
+  function normalizeConfig(d) {
+    (d || []).forEach(function (sh) {
+      if (!sh) return;
+      var c = sh.config = sh.config || {};
+      if (!c.merge) c.merge = {};
+      if (!c.columnlen) c.columnlen = {};
+      if (!c.rowlen) c.rowlen = {};
+      if (!c.rowhidden) c.rowhidden = {};
+      if (!c.colhidden) c.colhidden = {};
+      if (!c.borderInfo) c.borderInfo = [];
+      if (!c.authority) c.authority = {};
+    });
+    return d;
+  }
+
   function defaultData() {
     // 空白工作簿：100 行 × 26 列（与 Excel 一致 A-Z）
-    return [{ name: 'Sheet1', row: 100, column: 26, celldata: [] }];
+    return normalizeConfig([{ name: 'Sheet1', row: 100, column: 26, celldata: [], config: {} }]);
   }
 
   function restore() {
@@ -35,7 +125,7 @@
       var raw = localStorage.getItem(LS_KEY);
       if (!raw) return null;
       var d = JSON.parse(raw);
-      if (Array.isArray(d) && d.length && d[0] && Array.isArray(d[0].celldata)) return d;
+      if (Array.isArray(d) && d.length && d[0] && Array.isArray(d[0].celldata)) return normalizeConfig(d);
     } catch (e) {}
     return null;
   }
@@ -68,6 +158,152 @@
       userInfo: '',
       data: data
     });
+  }
+
+  /* ---------- 导出 .xlsx ---------- */
+  var STATUS_DIRTY_SHEET_NAME = /[\\\/\?\*\[\]:]/g;
+
+  function buildWorkbook() {
+    var sheets = luckysheet.getAllSheets() || [];
+    var wb = XLSX.utils.book_new();
+    sheets.forEach(function (sh, i) {
+      var ws = {};
+      var maxR = -1, maxC = -1;
+      (sh.celldata || []).forEach(function (cd) {
+        var v = cd.v;
+        if (!v) return;
+        var cell = {};
+        if (v.f) {
+          cell.f = String(v.f).replace(/^=/, '');
+          var raw = (v.v !== undefined && v.v !== null) ? v.v : v.m;
+          if (typeof raw === 'number' && isFinite(raw)) { cell.v = raw; cell.t = 'n'; }
+          else if (typeof raw === 'boolean') { cell.v = raw; cell.t = 'b'; }
+          else if (raw === undefined || raw === null) { cell.v = 0; cell.t = 'n'; }
+          else { cell.v = String(raw); cell.t = 's'; }
+        } else if (typeof v.v === 'number' && isFinite(v.v)) {
+          cell.v = v.v; cell.t = 'n';
+        } else if (typeof v.v === 'boolean') {
+          cell.v = v.v; cell.t = 'b';
+        } else if (v.v !== undefined && v.v !== null && v.v !== '') {
+          cell.v = String(v.v); cell.t = 's';
+        } else if (v.m !== undefined && v.m !== null && v.m !== '') {
+          cell.v = String(v.m); cell.t = 's';
+        } else {
+          return;
+        }
+        if (v.ct && v.ct.t === 'n' && v.ct.fa && v.ct.fa !== 'General') cell.z = v.ct.fa;
+        ws[XLSX.utils.encode_cell({ r: cd.r, c: cd.c })] = cell;
+        if (cd.r > maxR) maxR = cd.r;
+        if (cd.c > maxC) maxC = cd.c;
+      });
+      var cfg = sh.config || {};
+      var merges = [];
+      if (cfg.merge) {
+        Object.keys(cfg.merge).forEach(function (k) {
+          var m = cfg.merge[k];
+          if (!m) return;
+          var rs = m.rs || 1, cs = m.cs || 1;
+          merges.push({ s: { r: m.r, c: m.c }, e: { r: m.r + rs - 1, c: m.c + cs - 1 } });
+          if (m.r + rs - 1 > maxR) maxR = m.r + rs - 1;
+          if (m.c + cs - 1 > maxC) maxC = m.c + cs - 1;
+        });
+      }
+      if (maxR < 0) { maxR = 0; maxC = 0; }
+      ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: maxR, c: maxC } });
+      if (merges.length) ws['!merges'] = merges;
+      if (cfg.columnlen) {
+        var cols = [];
+        Object.keys(cfg.columnlen).forEach(function (c) {
+          var px = cfg.columnlen[c];
+          if (typeof px === 'number' && px > 0) cols[+c] = { wch: Math.max(4, Math.round(px / 7.5)) };
+        });
+        if (cols.length) ws['!cols'] = cols;
+      }
+      if (cfg.rowlen) {
+        var rows = [];
+        Object.keys(cfg.rowlen).forEach(function (r) {
+          var px = cfg.rowlen[r];
+          if (typeof px === 'number' && px > 0) rows[+r] = { hpt: Math.max(12, Math.round(px * 0.75)) };
+        });
+        if (rows.length) ws['!rows'] = rows;
+      }
+      var name = String(sh.name || ('Sheet' + (i + 1))).replace(STATUS_DIRTY_SHEET_NAME, '_').slice(0, 31) || ('Sheet' + (i + 1));
+      XLSX.utils.book_append_sheet(wb, ws, name);
+    });
+    return wb;
+  }
+
+  function stamp() {
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    var d = new Date();
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+  }
+
+  var saving = false;
+  var saveBtn = document.getElementById('saveBtn');
+
+  function exportXlsx() {
+    if (saving) return;
+    if (!window.XLSX || !window.luckysheet || !luckysheet.getAllSheets) {
+      setStatus('导出组件未加载', true);
+      return;
+    }
+    saving = true;
+    saveBtn.disabled = true;
+    try {
+      save();
+      var wb = buildWorkbook();
+      var name = '计算表-' + stamp() + '.xlsx';
+      var b64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64', compression: true });
+      var host = window.chrome && window.chrome.webview;
+      if (host && host.postMessage) {
+        setStatus('保存中…');
+        host.postMessage('save-xlsx|' + name + '|' + b64);
+      } else {
+        // 普通浏览器里运行时兜底为下载
+        var bin = atob(b64);
+        var arr = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        var blob = new Blob([arr], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+        setStatus('已导出：' + name);
+      }
+    } catch (e) {
+      setStatus('导出失败：' + (e && e.message ? e.message : e), true);
+    } finally {
+      saving = false;
+      saveBtn.disabled = false;
+    }
+  }
+  window.__exportXlsx = exportXlsx;
+  window.__buildWorkbook = buildWorkbook;
+  window.__onSaveResult = function (ok, text) {
+    setStatus(ok ? String(text || '已保存') : String(text || '已取消保存'), !ok);
+  };
+  saveBtn.addEventListener('click', exportXlsx);
+
+  /* ---------- 宿主联动：主题同步 / 尺寸变化重排 ---------- */
+  if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+    window.chrome.webview.postMessage('get-theme');
+  }
+  if (window.ResizeObserver) {
+    var roWait = 0;
+    var ro = new ResizeObserver(function () {
+      if (roWait) cancelAnimationFrame(roWait);
+      roWait = requestAnimationFrame(function () {
+        roWait = 0;
+        try {
+          if (window.luckysheet && luckysheet.resize) luckysheet.resize();
+        } catch (e) {}
+      });
+    });
+    ro.observe(document.getElementById('luckysheet'));
   }
 
   window.addEventListener('beforeunload', save);

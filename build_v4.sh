@@ -14,7 +14,7 @@ echo "== 2. 编译宿主 =="
 x86_64-w64-mingw32-gcc -O2 -mwindows -D_WIN32_WINNT=0x0A00 \
   -I "$INC" \
   -o "$OUT" host.c icon_res.o \
-  -lgdi32 -luser32 -lole32 -loleaut32 -luuid -lshell32 -lm -static
+  -lgdi32 -luser32 -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -lcomdlg32 -lm -static
 rm -f icon_res.o
 
 echo "== 3. 同步 Loader =="
