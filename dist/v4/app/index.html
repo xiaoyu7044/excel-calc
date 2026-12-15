@@ -46,17 +46,17 @@
     font: 12.5px/1 "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default;
     display: inline-flex; align-items: center; gap: 5px;
   }
-  #openBtn {
+  #newBtn, #openBtn {
     flex: none; height: 26px; padding: 0 12px; margin-right: 8px;
     border: 1px solid var(--border); border-radius: 4px;
     background: transparent; color: var(--fg);
     font: 12.5px/1 "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default;
     display: inline-flex; align-items: center; gap: 5px;
   }
-  #openBtn:hover { background: var(--hover); }
-  #openBtn:active { filter: brightness(0.94); }
-  #openBtn:disabled { opacity: .55; }
-  #openBtn svg { display: block; }
+  #newBtn:hover, #openBtn:hover { background: var(--hover); }
+  #newBtn:active, #openBtn:active { filter: brightness(0.94); }
+  #newBtn:disabled, #openBtn:disabled { opacity: .55; }
+  #newBtn svg, #openBtn svg { display: block; }
   #saveBtn:hover { filter: brightness(1.08); }
   #saveBtn:active { filter: brightness(0.92); }
   #saveBtn:disabled { opacity: .55; }
@@ -69,6 +69,10 @@
 <div id="topbar">
   <span id="title">计算表格</span>
   <span id="status"></span>
+  <button id="newBtn" type="button" title="新建空白表格（清空当前表格内容）">
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5h6l4 4v9H3z"/><path d="M9 1.5v4h4"/></svg>
+    <span>新建</span>
+  </button>
   <button id="openBtn" type="button" title="打开已有的 Excel 文件（.xlsx / .xlsm / .xls / .csv）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 4.5v8h13v-8h-6l-1.5-2h-5.5z"/><path d="M1.5 6.5h13"/></svg>
     <span>打开 Excel</span>
@@ -494,6 +498,45 @@
       host.postMessage('open-xlsx');
     } else {
       openInBrowser();
+    }
+  });
+
+  /* ---------- 新建空白表格（丢弃当前内容） ---------- */
+  function workbookHasContent() {
+    try {
+      var sheets = luckysheet.getAllSheets();
+      if (!Array.isArray(sheets) || !sheets.length) return false;
+      if (sheets.length > 1) return true;
+      var cd = sheets[0].celldata || [];
+      for (var i = 0; i < cd.length; i++) {
+        var v = cd[i] && cd[i].v;
+        if (!v) continue;
+        if (v.f) return true;
+        if (v.v !== undefined && v.v !== null && v.v !== '') return true;
+      }
+      var cfg = sheets[0].config || {};
+      if (cfg.merge && Object.keys(cfg.merge).length) return true;
+    } catch (e) {}
+    return false;
+  }
+
+  var newBtn = document.getElementById('newBtn');
+  newBtn.addEventListener('click', function () {
+    if (workbookHasContent()) {
+      var ok = true;
+      try { ok = window.confirm('新建将清空当前表格的内容（未保存的数据无法恢复），继续？'); } catch (e) {}
+      if (!ok) return;
+    }
+    try {
+      applyWorkbookData(defaultData());
+      openedName = '';
+      updateTitle();
+      setStatus('已新建空白表格');
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage('get-mirror');
+      }
+    } catch (e) {
+      setStatus('新建失败：' + (e && e.message ? e.message : e), true);
     }
   });
 
