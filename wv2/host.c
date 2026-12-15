@@ -72,7 +72,10 @@ static HBRUSH g_br_bar, g_br_edit;
 #define RES_W 136
 #define COPY_W 52
 #define MENU_W 30
-#define BAR_W 460 /* 嵌入/覆盖任务栏时的逻辑宽度 */
+#define BAR_W 460      /* 嵌入/覆盖任务栏时的逻辑宽度 */
+#define MIN_BAR_W 280  /* 再窄就让位改走 AppBar，避免各区块叠在一起 */
+#define EDIT_MIN_W 60  /* 输入框最小宽，不够时先压结果区 */
+#define RES_MIN_W 70   /* 结果区最小宽 */
 
 /* ---------------- 全局 ---------------- */
 static HINSTANCE g_hinst;
@@ -832,15 +835,22 @@ static void copy_to_clipboard(HWND h, const wchar_t *s) {
 }
 
 /* ==================== 底边栏（AppBar） ==================== */
-static void bar_geom(int w, int *tbl_x, int *edit_x, int *edit_w, int *res_x) {
+/* 宽度不够时优先保输入框（至少 EDIT_MIN_W），把结果区压窄；两处尺寸都由这里算，绘制/布局/点击共用 */
+static void bar_geom(int w, int *tbl_x, int *edit_x, int *edit_w, int *res_x, int *res_w) {
     *tbl_x = DP(4);
     *edit_x = *tbl_x + DP(TBL_W) + DP(4);
-    int res_w = DP(RES_W);
-    int copy_w = DP(COPY_W);
-    int menu_w = DP(MENU_W);
-    *res_x = w - menu_w - copy_w - DP(4) - res_w;
-    *edit_w = *res_x - DP(6) - *edit_x;
-    if (*edit_w < DP(50)) *edit_w = DP(50);
+    int copy_x = w - DP(MENU_W) - DP(COPY_W);
+    int rw = DP(RES_W);
+    int ew = copy_x - DP(4) - rw - DP(6) - *edit_x;
+    if (ew < DP(EDIT_MIN_W)) {
+        rw -= DP(EDIT_MIN_W) - ew;
+        if (rw < DP(RES_MIN_W)) rw = DP(RES_MIN_W);
+        ew = copy_x - DP(4) - rw - DP(6) - *edit_x;
+        if (ew < 0) ew = 0;
+    }
+    *res_w = rw;
+    *res_x = copy_x - DP(4) - rw;
+    *edit_w = ew;
 }
 
 /* 悬停命中：1=表格 2=复制 3=菜单 0=其它 */
@@ -856,10 +866,12 @@ static void bar_layout(void) {
     RECT rc;
     GetClientRect(g_bar, &rc);
     int w = rc.right, h = rc.bottom;
-    int tbl_x, edit_x, edit_w, res_x;
-    bar_geom(w, &tbl_x, &edit_x, &edit_w, &res_x);
+    int tbl_x, edit_x, edit_w, res_x, res_w;
+    bar_geom(w, &tbl_x, &edit_x, &edit_w, &res_x, &res_w);
     MoveWindow(g_edit, edit_x, DP(7), edit_w, h - DP(14), TRUE);
-    MoveWindow(g_result, res_x, DP(8), DP(RES_W), h - DP(16), TRUE);
+    MoveWindow(g_result, res_x, DP(8), res_w, h - DP(16), TRUE);
+    /* 子窗口一移动，父窗口空出来的区域不会自动重绘，必须整条作废重画，否则留下旧位置残影 */
+    InvalidateRect(g_bar, NULL, TRUE);
 }
 
 /* 覆盖任务栏时做 Win11 任务栏同款圆角（嵌进任务栏时保持直角条带） */
@@ -926,10 +938,10 @@ static int taskbar_try_embed(HWND hwnd) {
     }
     int w = DP(BAR_W);
     if (right_limit - DP(4) < w) w = right_limit - DP(4);
-    if (w < DP(200)) return 0; /* 横向放不下 */
+    if (w < DP(MIN_BAR_W)) return 0; /* 横向放不下，交给 AppBar 整条铺开 */
 
     LONG_PTR st = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    st = (st & ~WS_POPUP) | WS_CHILD | WS_CLIPSIBLINGS;
+    st = (st & ~WS_POPUP) | WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
     SetWindowLongPtrW(hwnd, GWL_STYLE, st);
     SetParent(hwnd, tb);
     if (GetParent(hwnd) != tb) {
@@ -970,7 +982,7 @@ static int overlay_rect(HWND tb, RECT *out) {
     if (st && GetWindowRect(st, &sr) && sr.right > sr.left) {
         int start_left = sr.left - DP(12);
         int lb = tr.left + DP(190); /* 给任务栏最左的天气/组件留出位置 */
-        if (start_left - lb >= DP(200)) {
+        if (start_left - lb >= DP(MIN_BAR_W)) {
             right_limit = start_left;
             left_bound = lb;
         }
@@ -984,7 +996,7 @@ static int overlay_rect(HWND tb, RECT *out) {
     }
     int avail = right_limit - left_bound;
     if (avail < w) w = avail;
-    if (w < DP(200)) return 0;
+    if (w < DP(MIN_BAR_W)) return 0;
     out->left = right_limit - w;
     out->right = right_limit;
     out->top = tr.top + DP(3);
@@ -1041,6 +1053,9 @@ static void overlay_update(void) {
                          want.right - want.left, want.bottom - want.top,
                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
             bar_round_region();
+            /* 任务栏/通知区宽度变了就会改条宽：整条连子窗口一起重画，清掉旧尺寸的残影 */
+            RedrawWindow(g_bar, NULL, NULL,
+                         RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
         }
     } else if (IsWindowVisible(g_bar)) {
         ShowWindow(g_bar, SW_HIDE);
@@ -1099,7 +1114,7 @@ static void bar_close(void) {
 static void bar_open(void) {
     if (g_bar) return;
     g_bar = CreateWindowExW(WS_EX_TOOLWINDOW, L"ExcelCalcBar", L"Excel \u8ba1\u7b97\u5668",
-                            WS_POPUP, 0, 0, DP(BAR_W), DP(BAR_H), NULL, NULL, g_hinst, NULL);
+                            WS_POPUP | WS_CLIPCHILDREN, 0, 0, DP(BAR_W), DP(BAR_H), NULL, NULL, g_hinst, NULL);
     if (!g_bar) return;
     bar_attach();
     ShowWindow(g_bar, SW_SHOWNOACTIVATE);
@@ -1159,8 +1174,8 @@ static void bar_paint(HDC dc, int w, int h) {
     FillRect(dc, &rc, g_br_bar);
     SetBkMode(dc, TRANSPARENT);
 
-    int tbl_x, edit_x, edit_w, res_x;
-    bar_geom(w, &tbl_x, &edit_x, &edit_w, &res_x);
+    int tbl_x, edit_x, edit_w, res_x, res_w;
+    bar_geom(w, &tbl_x, &edit_x, &edit_w, &res_x, &res_w);
     int copy_w = DP(COPY_W), menu_w = DP(MENU_W);
     int copy_x = w - menu_w - copy_w;
     int copied = g_copied_tick && (GetTickCount() - g_copied_tick < 1200);
@@ -1296,8 +1311,8 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int x = GET_X_LPARAM(lp);
         RECT rc;
         GetClientRect(hwnd, &rc);
-        int tbl_x, edit_x, edit_w, res_x;
-        bar_geom(rc.right, &tbl_x, &edit_x, &edit_w, &res_x);
+        int tbl_x, edit_x, edit_w, res_x, res_w;
+        bar_geom(rc.right, &tbl_x, &edit_x, &edit_w, &res_x, &res_w);
         int copy_x = rc.right - DP(MENU_W) - DP(COPY_W);
         if (x >= rc.right - DP(MENU_W)) {
             show_menu();
