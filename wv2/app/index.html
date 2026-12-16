@@ -63,6 +63,42 @@
   #saveBtn svg { display: block; }
   #luckysheet { margin: 0; padding: 0; position: absolute; width: 100%; height: calc(100% - 38px); left: 0; top: 38px; }
   #err { display: none; padding: 24px; font: 14px "Microsoft YaHei", sans-serif; color: #c0392b; position: absolute; top: 38px; }
+
+  /* 函数参数对话框（Luckysheet 默认写死 502px 宽 + 42px 内边距 = 588px，
+     460px 的面板里 left 会算成负数导致左右裁切）：改成视口内居中、随宽度收缩 */
+  #luckysheet-search-formula-parm {
+    position: fixed !important;
+    left: 50% !important;
+    top: 50% !important;
+    transform: translate(-50%, -50%) !important;
+    width: calc(100vw - 16px) !important;
+    max-width: 502px !important;
+    max-height: calc(100vh - 16px) !important;
+    overflow-y: auto !important;
+    padding: 14px 16px 12px !important;
+    box-sizing: border-box !important;
+  }
+  #luckysheet-search-formula-parm .luckysheet-modal-dialog-title { padding-right: 34px; }
+  #luckysheet-search-formula-parm .luckysheet-modal-dialog-content { min-width: 0 !important; }
+  #luckysheet-search-formula-parm .parmListBox { width: auto !important; box-sizing: border-box; }
+  #luckysheet-search-formula-parm .parmBox { display: flex; align-items: center; }
+  #luckysheet-search-formula-parm .parmBox .name {
+    float: none; width: auto; min-width: 34px; max-width: 84px; flex: 0 1 auto;
+    padding: 0 6px 0 0; box-sizing: border-box;
+  }
+  #luckysheet-search-formula-parm .parmBox .txt {
+    float: none; width: auto; min-width: 0; flex: 1 1 120px;
+    display: flex; align-items: center; margin-right: 4px; box-sizing: border-box;
+  }
+  #luckysheet-search-formula-parm .parmBox .txt input {
+    float: none; width: auto; min-width: 0; flex: 1 1 auto;
+    padding: 0 4px 0 8px; box-sizing: border-box;
+  }
+  #luckysheet-search-formula-parm .parmBox .txt i { float: none; flex: none; margin: 0 6px 0 0; }
+  #luckysheet-search-formula-parm .parmBox .val {
+    float: none; width: auto; max-width: 42%; flex: 0 1 auto;
+    padding: 0 0 0 4px; box-sizing: border-box;
+  }
 </style>
 </head>
 <body>
