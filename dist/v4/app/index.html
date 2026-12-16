@@ -111,6 +111,22 @@
   }
   .calc-rc-btn:hover { background: #e8f1fb; border-color: #1d6bb8; color: #14508f; }
   .calc-rc-btn:active { background: #d7e7f8; }
+
+  /* 图片批注：借 Luckysheet 批注层（#luckysheet-postil-showBoxs）显示剪贴板图片 */
+  #luckysheet-postil-showBoxs .calc-img-note .luckysheet-postil-show-main {
+    padding: 0 !important; background: #fff !important; border: 1px solid #1d6bb8 !important;
+    box-shadow: 0 1px 5px rgba(13, 43, 69, 0.22); overflow: hidden !important; box-sizing: border-box;
+  }
+  #luckysheet-postil-showBoxs .calc-img-note .formulaInputFocus {
+    width: 100% !important; height: 100% !important; padding: 0 !important; margin: 0 !important;
+    text-align: center; overflow: hidden; cursor: default;
+  }
+  .calc-note-del {
+    position: absolute; top: 0; right: 0; width: 17px; height: 17px; padding: 0; line-height: 15px;
+    font: 14px/15px Arial, sans-serif; color: #fff; background: rgba(13, 43, 69, 0.5); border: 0;
+    border-radius: 0 0 0 5px; cursor: pointer; z-index: 20;
+  }
+  .calc-note-del:hover { background: #c0392b; }
 </style>
 </head>
 <body>
@@ -340,6 +356,194 @@
     }).catch(function () { fallback(); });
   }
 
+  /* ---------- 图片批注：右键「插入图片」读取剪贴板图片，贴成单元格批注 ---------- */
+  function noteGetCell(r, c) {
+    try {
+      var fd = luckysheet.flowdata();
+      return (fd && fd[r]) ? (fd[r][c] || null) : null;
+    } catch (e) { return null; }
+  }
+  function noteBoxPos(r, c) {
+    var vdr = null, vdc = null;
+    try { var sh = luckysheet.getSheet(); vdr = sh.visibledatarow; vdc = sh.visibledatacolumn; } catch (e) {}
+    var colRight = (vdc && vdc.length) ? vdc[Math.min(c, vdc.length - 1)] : (c + 1) * 74;
+    var colLeft = (vdc && vdc.length && c > 0) ? vdc[Math.min(c - 1, vdc.length - 1)] : 0;
+    var rowTop = (vdr && vdr.length && r > 0) ? vdr[Math.min(r - 1, vdr.length - 1)] : 0;
+    return { right: colRight + 18, left: colLeft - 18, top: Math.max(2, rowTop - 18), colRight: colRight, colLeft: colLeft };
+  }
+  function noteDims(dataUrl, cb) {
+    var img = new Image();
+    img.onload = function () { cb(img.naturalWidth || 1, img.naturalHeight || 1); };
+    img.onerror = function () { cb(1, 1); };
+    img.src = dataUrl;
+  }
+  // 大图压到最长边 760px 的 JPEG，避免 localStorage 存爆、体积离谱
+  function noteShrink(dataUrl, nw, nh, cb) {
+    if (dataUrl.length <= 300 * 1024 && Math.max(nw, nh) <= 760) { cb(dataUrl, nw, nh); return; }
+    var sc = Math.min(1, 760 / Math.max(nw, nh));
+    var w = Math.max(1, Math.round(nw * sc)), h = Math.max(1, Math.round(nh * sc));
+    var img = new Image();
+    img.onload = function () {
+      try {
+        var cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+        var g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
+        var out = cv.toDataURL('image/jpeg', 0.86);
+        if (out && out.length < dataUrl.length) cb(out, w, h); else cb(dataUrl, nw, nh);
+      } catch (e) { cb(dataUrl, nw, nh); }
+    };
+    img.onerror = function () { cb(dataUrl, nw, nh); };
+    img.src = dataUrl;
+  }
+  function noteInsert(r, c, dataUrl, iw, ih) {
+    var fd;
+    try { fd = luckysheet.flowdata(); } catch (e) { return false; }
+    if (!fd || !fd[r]) return false;
+    var cell = fd[r][c];
+    if (!cell) { cell = {}; fd[r][c] = cell; }
+    if (cell.ps && cell.ps.img) noteRemoveBox(r, c);
+    var bw = iw + 2, bh = ih + 2, pos = noteBoxPos(r, c), left = pos.right, top = pos.top;
+    // 460px 窄面板：右侧放不下就挪到单元格左侧，两侧都放不下就夹紧到可视区内，避免被裁掉
+    try {
+      var main = document.getElementById('luckysheet-cell-main');
+      var sl = main ? main.scrollLeft : 0, st = main ? main.scrollTop : 0;
+      var viewRight = sl + (main ? main.clientWidth : 414) - 4;
+      var viewBottom = st + (main ? main.clientHeight : 480) - 4;
+      if (left + bw > viewRight) {
+        if (pos.colLeft - bw - 8 >= 2) left = pos.colLeft - bw - 8;
+        else left = Math.min(left, viewRight - bw);
+      }
+      if (left < 2) left = 2;
+      if (top + bh > viewBottom) top = Math.max(2, viewBottom - bh);
+    } catch (e2) {}
+    cell.ps = {
+      left: left, top: top, width: bw, height: bh,
+      value: '', isshow: true, img: dataUrl, iw: iw, ih: ih
+    };
+    noteBuildBox(r, c);
+    try { luckysheet.refresh(); } catch (e3) {}
+    try { save(); } catch (e4) {}
+    return true;
+  }
+  function noteRemoveBox(r, c) {
+    var el = document.getElementById('luckysheet-postil-show_' + r + '_' + c);
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  }
+  function noteBuildBox(r, c) {
+    var cell = noteGetCell(r, c), ps = cell && cell.ps;
+    if (!ps || !ps.img) return;
+    var host = document.querySelector('#luckysheet-cell-main #luckysheet-postil-showBoxs') || document.getElementById('luckysheet-postil-showBoxs');
+    if (!host) return;
+    noteRemoveBox(r, c);
+    var z = 1;
+    try { z = luckysheet.getSheet().zoomRatio || 1; } catch (e) {}
+    var W = Math.round((ps.width || 160) * z), H = Math.round((ps.height || 120) * z);
+    var left = ps.left, top = ps.top;
+    if (left == null || top == null) {
+      var def = noteBoxPos(r, c);
+      if (left == null) left = def.right;
+      if (top == null) top = def.top;
+    }
+    var el = document.createElement('div');
+    el.id = 'luckysheet-postil-show_' + r + '_' + c;
+    el.className = 'luckysheet-postil-show calc-img-note';
+    el.style.cssText = 'position:absolute;left:0;top:0;';
+    var main = document.createElement('div');
+    main.className = 'luckysheet-postil-show-main';
+    main.style.cssText = 'width:' + W + 'px;height:' + H + 'px;padding:0;border:1px solid #1d6bb8;background:#fff;position:absolute;left:' + Math.round(left * z) + 'px;top:' + Math.round(top * z) + 'px;box-sizing:border-box;overflow:hidden;z-index:100;';
+    var wrap = document.createElement('div');
+    wrap.style.cssText = 'width:100%;height:100%;overflow:hidden;';
+    var inner = document.createElement('div');
+    inner.className = 'formulaInputFocus calc-note-img';
+    inner.setAttribute('contenteditable', 'false');
+    inner.setAttribute('spellcheck', 'false');
+    inner.style.cssText = 'width:100%;height:100%;margin:0;padding:0;line-height:0;text-align:center;overflow:hidden;';
+    var img = document.createElement('img');
+    img.src = ps.img;
+    img.draggable = false;
+    img.style.cssText = 'display:block;width:100%;height:100%;object-fit:contain;pointer-events:none;user-select:none;';
+    inner.appendChild(img);
+    wrap.appendChild(inner);
+    main.appendChild(wrap);
+    var btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'calc-note-del'; btn.textContent = '×'; btn.title = '删除图片批注';
+    btn.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+    btn.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); noteDelete(r, c); });
+    main.appendChild(btn);
+    el.appendChild(main);
+    el.setAttribute('data-note-img', '1');
+    // 不让 Luckysheet 批注模块的拖拽/激活逻辑接管这个只读图片框
+    el.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+    host.appendChild(el);
+  }
+  function noteDelete(r, c) {
+    try {
+      var fd = luckysheet.flowdata();
+      var cell = fd && fd[r] && fd[r][c];
+      if (cell) {
+        delete cell.ps;
+        var rest = Object.keys(cell).filter(function (k) { return cell[k] !== undefined && cell[k] !== null && cell[k] !== ''; });
+        if (!rest.length) fd[r][c] = null;
+      }
+    } catch (e) {}
+    noteRemoveBox(r, c);
+    try { luckysheet.refresh(); } catch (e2) {}
+    try { save(); } catch (e3) {}
+    setStatus('已删除图片批注');
+  }
+  // Luckysheet 自己按 ps.value 建出来的纯文本框（重载/缩放后会重建）→ 换成图片框
+  function noteFixBoxes() {
+    var boxes = document.querySelectorAll('#luckysheet-postil-showBoxs .luckysheet-postil-show');
+    for (var i = 0; i < boxes.length; i++) {
+      var el = boxes[i];
+      if (el.classList && el.classList.contains('calc-img-note')) continue;
+      var m = /^luckysheet-postil-show_(\d+)_(\d+)$/.exec(el.id || '');
+      if (!m) continue;
+      var r = parseInt(m[1], 10), c = parseInt(m[2], 10);
+      var cell = noteGetCell(r, c), ps = cell && cell.ps;
+      if (!ps || !ps.img) continue;
+      noteBuildBox(r, c);
+    }
+  }
+  function noteInsertFromClipboard() {
+    var sel = rcGetSel();
+    if (!sel) { setStatus('请先选中要插入图片的单元格', true); return; }
+    var cb = navigator.clipboard;
+    if (!cb || !cb.read) { setStatus('当前环境不支持读取剪贴板图片', true); return; }
+    cb.read().then(function (items) {
+      var p = null, k, j, it, ty;
+      for (k = 0; k < items.length && !p; k++) {
+        it = items[k]; ty = null;
+        for (j = 0; j < it.types.length; j++) {
+          if (/^image\//.test(it.types[j])) ty = it.types[j];
+        }
+        if (ty) p = it.getType(ty);
+      }
+      if (!p) throw new Error('empty');
+      return p;
+    }).then(function (blob) {
+      return new Promise(function (resolve, reject) {
+        var fr = new FileReader();
+        fr.onload = function () { resolve(String(fr.result || '')); };
+        fr.onerror = function () { reject(new Error('read')); };
+        fr.readAsDataURL(blob);
+      });
+    }).then(function (dataUrl) {
+      if (!/^data:image\//.test(dataUrl)) throw new Error('bad');
+      noteDims(dataUrl, function (nw, nh) {
+        noteShrink(dataUrl, nw, nh, function (outUrl, w, h) {
+          var maxW = 216, maxH = 176;
+          var sc = Math.min(1, maxW / w, maxH / h);
+          var iw = Math.max(24, Math.round(w * sc)), ih = Math.max(24, Math.round(h * sc));
+          var sel2 = rcGetSel() || sel;
+          if (noteInsert(sel2.r0, sel2.c0, outUrl, iw, ih)) setStatus('已插入图片批注 ' + iw + '×' + ih);
+          else setStatus('插入图片批注失败', true);
+        });
+      });
+    }).catch(function () {
+      setStatus('剪贴板里没有图片（请先截图或复制图片）', true);
+    });
+  }
+
   function installRightClickMenu() {
     var menu = document.getElementById('luckysheet-rightclick-menu');
     if (!menu || document.getElementById('calc-rc-quick')) return;
@@ -364,10 +568,21 @@
         rcPaste();
       }
     });
+    // 「插入图片」：截住 Luckysheet 原生（打开隐藏文件选择框）的处理，改成读剪贴板图片 → 图片批注
+    menu.addEventListener('click', function (e) {
+      var t = e.target;
+      if (!t || !t.closest) return;
+      if (!t.closest('#luckysheetInsertImage')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      menu.style.display = 'none';
+      noteInsertFromClipboard();
+    }, true);
   }
   if (typeof MutationObserver !== 'undefined' && document.body) {
     new MutationObserver(function () {
       if (!document.getElementById('calc-rc-quick')) installRightClickMenu();
+      noteFixBoxes();
     }).observe(document.body, { childList: true, subtree: true });
   }
 
@@ -386,14 +601,14 @@
       enableAddBackTop: false,
       userInfo: '',
       data: data,
-      // 右键菜单只留：插入行/列、插入图片/链接、图表、筛选（复制/粘贴走顶部小按钮）
+      // 右键菜单只留：插入行/列、插入图片（=剪贴板图片批注）、筛选（复制/粘贴走顶部小按钮）
       cellRightClickConfig: {
         copy: false, copyAs: false, paste: false,
         insertRow: true, insertColumn: true,
         deleteRow: false, deleteColumn: false, deleteCell: false,
         hideRow: false, hideColumn: false, rowHeight: false, columnWidth: false,
         clear: false, matrix: false, sort: false,
-        filter: true, chart: true, image: true, link: true,
+        filter: true, chart: false, image: true, link: false,
         data: false, cellFormat: false
       }
     });
