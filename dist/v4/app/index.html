@@ -688,6 +688,328 @@
     return wb;
   }
 
+  /* ---------- 图片批注 ↔ xlsx ----------
+   * SheetJS 社区版不写图片：导出后自己往 xlsx 包里补 xdr 绘图（oneCellAnchor + xl/media），
+   * 重新打开时再把 drawing 读回成图片批注（位置按锚点 + 列宽/行高还原成像素坐标）。 */
+  var NOTE_EMU = 9525;
+  function utf8Decode(u) {
+    if (typeof TextDecoder !== 'undefined') return new TextDecoder('utf-8').decode(u);
+    var s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
+    try { return decodeURIComponent(escape(s)); } catch (e) { return s; }
+  }
+  function utf8Encode(str) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
+    var s = unescape(encodeURIComponent(str)), u = new Uint8Array(s.length);
+    for (var i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+    return u;
+  }
+  function bytesToB64(u) {
+    var s = '', CH = 0x8000;
+    for (var i = 0; i < u.length; i += CH) s += String.fromCharCode.apply(null, u.subarray(i, i + CH));
+    return btoa(s);
+  }
+  function cfbEntry(cfb, path) {
+    var want = '/' + String(path).replace(/^\/+/, ''), k, q;
+    for (k = 0; k < cfb.FullPaths.length; k++) {
+      q = String(cfb.FullPaths[k] || '').replace(/^Root Entry/, '');
+      if (q === want) return cfb.FileIndex[k];
+    }
+    return null;
+  }
+  function cfbText(cfb, path) {
+    var e = cfbEntry(cfb, path);
+    if (!e || !e.content) return null;
+    var u = (e.content instanceof Uint8Array) ? e.content : new Uint8Array(e.content);
+    return utf8Decode(u);
+  }
+  function cfbPut(cfb, path, data) {
+    var bytes = (typeof data === 'string') ? utf8Encode(data) : data;
+    var e = cfbEntry(cfb, path);
+    if (e) { e.content = bytes; e.size = bytes.length; }
+    else XLSX.CFB.utils.cfb_add(cfb, '/' + String(path).replace(/^\/+/, ''), bytes);
+  }
+  function relsMap(text) {
+    var map = {}, m, re = /<Relationship\b[^>]*>/g;
+    while ((m = re.exec(text || ''))) {
+      var id = /\bId="([^"]*)"/.exec(m[0]), tg = /\bTarget="([^"]*)"/.exec(m[0]), ty = /\bType="([^"]*)"/.exec(m[0]);
+      if (id && tg) map[id[1]] = { target: tg[1], type: ty ? ty[1] : '' };
+    }
+    return map;
+  }
+  function resolvePart(baseDir, target) {
+    target = String(target || '');
+    if (target.charAt(0) === '/') return target.replace(/^\/+/, '');
+    var parts = baseDir ? baseDir.split('/').filter(Boolean) : [];
+    target.split('/').forEach(function (seg) {
+      if (seg === '..') parts.pop(); else if (seg && seg !== '.') parts.push(seg);
+    });
+    return parts.join('/');
+  }
+  function partRelsPath(part) {
+    var i = part.lastIndexOf('/');
+    return part.slice(0, i + 1) + '_rels/' + part.slice(i + 1) + '.rels';
+  }
+  function xlsxSheetPaths(cfb) {
+    var wb = cfbText(cfb, 'xl/workbook.xml') || '';
+    var rm = relsMap(cfbText(cfb, 'xl/_rels/workbook.xml.rels') || '');
+    var paths = [], m, re = /<sheet\b[^>]*>/g;
+    while ((m = re.exec(wb))) {
+      var rid = /\br:id="([^"]*)"/.exec(m[0]);
+      if (!rid || !rm[rid[1]]) continue;
+      paths.push(resolvePart('xl', rm[rid[1]].target));
+    }
+    return paths;
+  }
+  function noteDataUrlBytes(url) {
+    var m = /^data:image\/([a-z0-9+.-]+);base64,(.*)$/i.exec(String(url || ''));
+    if (!m) return null;
+    var bin = atob(m[2]), u = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    var t = m[1].toLowerCase();
+    if (t === 'jpeg') t = 'jpg';
+    if (t !== 'png' && t !== 'jpg' && t !== 'gif') return null;
+    return { bytes: u, ext: t, mime: t === 'jpg' ? 'image/jpeg' : 'image/' + t };
+  }
+  function childByName(el, name) {
+    var kids = el && el.childNodes;
+    if (!kids) return null;
+    for (var i = 0; i < kids.length; i++) {
+      var k = kids[i];
+      if (k.nodeType === 1 && ((k.localName || k.nodeName.replace(/^.*:/, '')) === name)) return k;
+    }
+    return null;
+  }
+
+  /* 像素 ↔ 行列几何：不依赖 visibledatarow/column（未渲染过的表可能没有），
+   * 按 Luckysheet 的算法自行累算：边界 = Σ round((宽/高 + 1) × zoomRatio)。 */
+  function noteBounds(sh) {
+    sh = sh || {};
+    var cfg = sh.config || {}, z = Number(sh.zoomRatio) || 1;
+    var dr = (Number(sh.defaultRowHeight) > 0) ? Number(sh.defaultRowHeight) : 19;
+    var dc = (Number(sh.defaultColWidth) > 0) ? Number(sh.defaultColWidth) : 73;
+    var rc = parseInt(sh.column, 10) || 26, rr = parseInt(sh.row, 10) || 100;
+    var cl = cfg.columnlen || {}, rl = cfg.rowlen || {}, chd = cfg.colhidden || {}, rhd = cfg.rowhidden || {};
+    var cols = [], rows = [], acc = 0, i, l, h;
+    for (i = 0; i < rc; i++) {
+      l = (cl[i] != null) ? Number(cl[i]) : dc;
+      if (!chd[i]) acc += Math.round((l + 1) * z);
+      cols.push(acc);
+    }
+    var cw = Math.round((dc + 1) * z);
+    acc = 0;
+    for (i = 0; i < rr; i++) {
+      h = (rl[i] != null) ? Number(rl[i]) : dr;
+      if (!rhd[i]) acc += Math.round((h + 1) * z);
+      rows.push(acc);
+    }
+    var rh = Math.round((dr + 1) * z);
+    function colStart(c) { return c <= 0 ? 0 : (c - 1 < cols.length ? cols[c - 1] : (cols.length ? cols[cols.length - 1] + (c - cols.length) * cw : c * cw)); }
+    function rowStart(r) { return r <= 0 ? 0 : (r - 1 < rows.length ? rows[r - 1] : (rows.length ? rows[rows.length - 1] + (r - rows.length) * rh : r * rh)); }
+    function colAt(x) { var c2 = 0; while (c2 < 16383 && colStart(c2 + 1) <= x) c2++; return c2; }
+    function rowAt(y) { var r2 = 0; while (r2 < 1048575 && rowStart(r2 + 1) <= y) r2++; return r2; }
+    return { colStart: colStart, rowStart: rowStart, colAt: colAt, rowAt: rowAt };
+  }
+
+  function embedNoteImages(b64) {
+    if (!window.XLSX || !XLSX.CFB || !window.luckysheet) return b64;
+    var sheets = luckysheet.getAllSheets() || [], groups = [];
+    sheets.forEach(function (sh, i) {
+      var d = sh.data || [], arr = [], r, c, row, cell;
+      for (r = 0; r < d.length; r++) {
+        row = d[r]; if (!row) continue;
+        for (c = 0; c < row.length; c++) {
+          cell = row[c];
+          if (cell && cell.ps && cell.ps.img && /^data:image\//.test(cell.ps.img)) arr.push({ r: r, c: c, ps: cell.ps });
+        }
+      }
+      if (arr.length) groups.push({ idx: i, notes: arr });
+    });
+    if (!groups.length) return b64;
+    var C = XLSX.CFB;
+    var cfb = C.read(b64, { type: 'base64' });
+    var paths = xlsxSheetPaths(cfb);
+    var ct = cfbText(cfb, '[Content_Types].xml') || '';
+    var ctSeen = {}, ctAdd = '';
+    (ct.match(/<Default\b[^>]*>/g) || []).forEach(function (t) {
+      var m = /\bExtension="([^"]*)"/.exec(t); if (m) ctSeen[m[1].toLowerCase()] = 1;
+    });
+    // 同一 sheet 的 drawing 关系
+    var relUsed = {};
+    (cfb.FullPaths || []).forEach(function (p) {
+      p = String(p || '');
+      if (/^Root Entry\/?xl\/drawings\/drawing\d+\.xml$/.test(p)) relUsed[p.replace(/^Root Entry\//, '')] = 1;
+    });
+    var mediaN = 0, drawN = 0;
+    groups.forEach(function (g) {
+      var sh = sheets[g.idx] || {};
+      var sp = paths[g.idx] || ('xl/worksheets/sheet' + (g.idx + 1) + '.xml');
+      var nb = noteBounds(sh);
+      var colStart = nb.colStart, rowStart = nb.rowStart, colAt = nb.colAt, rowAt = nb.rowAt;
+      drawN++;
+      var drawPath = 'xl/drawings/drawing' + drawN + '.xml';
+      while (relUsed[drawPath]) { drawN++; drawPath = 'xl/drawings/drawing' + drawN + '.xml'; }
+      relUsed[drawPath] = 1;
+      var anchors = '', dRels = '', pi = 0;
+      g.notes.forEach(function (n) {
+        var ps = n.ps, a = noteDataUrlBytes(ps.img); if (!a) return;
+        var left = Math.max(0, Number(ps.left) || 0), top = Math.max(0, Number(ps.top) || 0);
+        var w = Math.max(1, Math.round(Number(ps.width) || 160)), h = Math.max(1, Math.round(Number(ps.height) || 120));
+        mediaN++;
+        var media = 'xl/media/noteimg' + mediaN + '.' + a.ext;
+        cfbPut(cfb, media, a.bytes);
+        if (!ctSeen[a.ext]) {
+          ctSeen[a.ext] = 1;
+          ctAdd += '<Default Extension="' + a.ext + '" ContentType="' + a.mime + '"/>';
+        }
+        var c0 = colAt(left), r0 = rowAt(top);
+        var ox = Math.round((left - colStart(c0)) * NOTE_EMU), oy = Math.round((top - rowStart(r0)) * NOTE_EMU);
+        var cx = Math.round(w * NOTE_EMU), cy = Math.round(h * NOTE_EMU);
+        pi++;
+        dRels += '<Relationship Id="rId' + pi + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/noteimg' + mediaN + '.' + a.ext + '"/>';
+        anchors += '<xdr:oneCellAnchor>' +
+          '<xdr:from><xdr:col>' + c0 + '</xdr:col><xdr:colOff>' + ox + '</xdr:colOff><xdr:row>' + r0 + '</xdr:row><xdr:rowOff>' + oy + '</xdr:rowOff></xdr:from>' +
+          '<xdr:ext cx="' + cx + '" cy="' + cy + '"/>' +
+          '<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="' + (pi + 1) + '" name="图片 ' + (g.idx + 1) + '-' + pi + '"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>' +
+          '<xdr:blipFill><a:blip r:embed="rId' + pi + '"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>' +
+          '<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>' +
+          '<xdr:clientData/></xdr:oneCellAnchor>';
+      });
+      if (!pi) return;
+      cfbPut(cfb, drawPath, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' + anchors + '</xdr:wsDr>');
+      cfbPut(cfb, partRelsPath(drawPath), '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + dRels + '</Relationships>');
+      // worksheet rels + <drawing>
+      var relPath = partRelsPath(sp), relTxt = cfbText(cfb, relPath) || '';
+      var maxId = 0;
+      (relTxt.match(/\bId="rId(\d+)"/g) || []).forEach(function (t) { var k = parseInt(t.replace(/\D/g, ''), 10); if (k > maxId) maxId = k; });
+      var newId = 'rId' + (maxId + 1);
+      var relItem = '<Relationship Id="' + newId + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing' + drawN + '.xml"/>';
+      if (relTxt.indexOf('</Relationships>') >= 0) relTxt = relTxt.replace('</Relationships>', relItem + '</Relationships>');
+      else relTxt = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + relItem + '</Relationships>';
+      cfbPut(cfb, relPath, relTxt);
+      var sx = cfbText(cfb, sp) || '';
+      if (sx.indexOf('<drawing ') < 0) {
+        if (sx.indexOf('<legacyDrawing') >= 0) sx = sx.replace(/(<legacyDrawing\b)/, '<drawing r:id="' + newId + '"/>$1');
+        else sx = sx.replace('</worksheet>', '<drawing r:id="' + newId + '"/></worksheet>');
+      }
+      cfbPut(cfb, sp, sx);
+      ct = ct.replace('</Types>', '<Override PartName="/' + drawPath + '" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>');
+    });
+    if (ctAdd) ct = ct.replace('</Types>', ctAdd + '</Types>');
+    cfbPut(cfb, '[Content_Types].xml', ct);
+    return C.write(cfb, { type: 'base64', fileType: 'zip' });
+  }
+
+  /* 从 xlsx 包里读回 xdr 图片锚点 → 图片批注（返回 [{idx, items:[{r,c,dx,dy,cx,cy,dataUrl}]}]） */
+  function readNoteImages(b64) {
+    var out = [];
+    if (!window.XLSX || !XLSX.CFB) return out;
+    try {
+      var C = XLSX.CFB, cfb = C.read(b64, { type: 'base64' });
+      var paths = xlsxSheetPaths(cfb);
+      paths.forEach(function (sp, idx) {
+        var rm = relsMap(cfbText(cfb, partRelsPath(sp)) || '');
+        var draw = null, k, r;
+        for (k in rm) if (/\/drawing$/.test(rm[k].type)) draw = resolvePart(sp.replace(/[^/]+$/, '').replace(/\/$/, ''), rm[k].target);
+        if (!draw) return;
+        var dx = cfbText(cfb, draw); if (!dx) return;
+        var drm = relsMap(cfbText(cfb, partRelsPath(draw)) || '');
+        var dbase = draw.replace(/[^/]+$/, '').replace(/\/$/, '');
+        var doc = new DOMParser().parseFromString(dx, 'text/xml');
+        var nodes = doc.getElementsByTagName('*'), items = [];
+        for (k = 0; k < nodes.length; k++) {
+          var ln = nodes[k].localName || '';
+          if (ln !== 'oneCellAnchor' && ln !== 'twoCellAnchor') continue;
+          var fr = childByName(nodes[k], 'from'); if (!fr) continue;
+          var col = parseInt(childByName(fr, 'col') && childByName(fr, 'col').textContent, 10) || 0;
+          var colOff = parseInt(childByName(fr, 'colOff') && childByName(fr, 'colOff').textContent, 10) || 0;
+          var row = parseInt(childByName(fr, 'row') && childByName(fr, 'row').textContent, 10) || 0;
+          var rowOff = parseInt(childByName(fr, 'rowOff') && childByName(fr, 'rowOff').textContent, 10) || 0;
+          var extEl = childByName(nodes[k], 'ext');
+          var cx = extEl ? (parseInt(extEl.getAttribute('cx'), 10) || 0) : 0;
+          var cy = extEl ? (parseInt(extEl.getAttribute('cy'), 10) || 0) : 0;
+          var innerNodes = nodes[k].getElementsByTagName('*'), blip = null, j;
+          for (j = 0; j < innerNodes.length; j++) if ((innerNodes[j].localName || '') === 'blip') { blip = innerNodes[j]; break; }
+          if (!blip || cx <= 0 || cy <= 0) continue;
+          var embed = blip.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'embed') || blip.getAttribute('r:embed');
+          if (!embed || !drm[embed]) continue;
+          var media = resolvePart(dbase, drm[embed].target);
+          var me = cfbEntry(cfb, media); if (!me || !me.content) continue;
+          var u = (me.content instanceof Uint8Array) ? me.content : new Uint8Array(me.content);
+          var ext2 = (media.split('.').pop() || 'png').toLowerCase();
+          var mime = (ext2 === 'jpg' || ext2 === 'jpeg') ? 'image/jpeg' : ('image/' + ext2);
+          items.push({ r: row, c: col, dx: colOff, dy: rowOff, cx: cx, cy: cy, dataUrl: 'data:' + mime + ';base64,' + bytesToB64(u) });
+        }
+        if (items.length) out.push({ idx: idx, items: items });
+      });
+    } catch (e) {}
+    return out;
+  }
+  function applyLoadedNotes(groups, sheetCount) {
+    if (!groups || !groups.length) return;
+    var tries = 0;
+    setTimeout(function step() {
+      try {
+        var all = window.luckysheet && luckysheet.getAllSheets ? luckysheet.getAllSheets() : null;
+        var s0 = window.luckysheet && luckysheet.getSheet ? luckysheet.getSheet() : null;
+        if (!all || !s0 || !luckysheet.flowdata || (sheetCount && all.length !== sheetCount) ||
+            !s0.data || !s0.data.length || !s0.data[0]) throw new Error('not ready');
+        var cur = 0;
+        try { cur = luckysheet.getSheet().index; } catch (e0) {}
+        groups.forEach(function (g) {
+          if (String(g.idx) !== String(luckysheet.getSheet().index)) {
+            try { luckysheet.setSheetActive(g.idx); } catch (e1) { return; }
+          }
+          var sh = luckysheet.getSheet() || {};
+          var nb = noteBounds(sh);
+          var fd = luckysheet.flowdata(); if (!fd) return;
+          g.items.forEach(function (it) {
+            var x0 = nb.colStart(it.c), y0 = nb.rowStart(it.r);
+            var left = Math.round(x0 + it.dx / NOTE_EMU), top = Math.round(y0 + it.dy / NOTE_EMU);
+            var w = Math.max(1, Math.round(it.cx / NOTE_EMU)), h = Math.max(1, Math.round(it.cy / NOTE_EMU));
+            var tr = it.r, tc = it.c;
+            // 一个格只能挂一个 ps：同格多张图时顺延挂到右侧格（位置仍按绝对像素放）
+            while (fd[tr] && fd[tr][tc] && fd[tr][tc].ps && fd[tr][tc].ps.img) tc++;
+            if (!fd[tr]) fd[tr] = [];
+            var cell = fd[tr][tc];
+            if (!cell) { cell = {}; fd[tr][tc] = cell; }
+            cell.ps = {
+              left: left, top: top,
+              width: w, height: h, value: '', isshow: true, img: it.dataUrl,
+              iw: Math.max(1, w - 2), ih: Math.max(1, h - 2)
+            };
+            noteBuildBox(tr, tc);
+          });
+        });
+        if (cur !== undefined && cur !== null && cur !== luckysheet.getSheet().index) {
+          try { luckysheet.setSheetActive(String(cur)); } catch (e2) {}
+        }
+        try { luckysheet.refresh(); } catch (e3) {}
+        try { save(); } catch (e4) {}
+        return;
+      } catch (e) {
+        if (tries++ < 60) { setTimeout(step, 100); return; }
+      }
+    }, 300);
+  }
+  // 切换工作表后 Luckysheet 不会给 ps.img 建框 → 兜底补框
+  function noteEnsureBoxes() {
+    if (!window.luckysheet || !luckysheet.flowdata) return;
+    var fd; try { fd = luckysheet.flowdata(); } catch (e) { return; }
+    if (!fd) return;
+    for (var r = 0; r < fd.length; r++) {
+      var row = fd[r]; if (!row) continue;
+      for (var c = 0; c < row.length; c++) {
+        var cell = row[c];
+        if (!cell || !cell.ps || !cell.ps.img) continue;
+        if (!document.getElementById('luckysheet-postil-show_' + r + '_' + c)) noteBuildBox(r, c);
+      }
+    }
+  }
+  function noteSheetWatch() {
+    if (document.hidden) return;
+    noteEnsureBoxes();
+  }
+
   function stamp() {
     function p(n) { return (n < 10 ? '0' : '') + n; }
     var d = new Date();
@@ -711,6 +1033,7 @@
       var base = (openedName || '').replace(/\.(xlsx|xlsm|xls|csv)$/i, '');
       var name = (base || '计算表') + '-' + stamp() + '.xlsx';
       var b64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64', compression: true });
+      try { b64 = embedNoteImages(b64); } catch (eN) { /* 补图失败不影响表格本身导出 */ }
       var host = window.chrome && window.chrome.webview;
       if (host && host.postMessage) {
         setStatus('保存中…');
@@ -888,7 +1211,9 @@
       var wb = XLSX.read(b64, { type: 'base64', cellFormula: true, cellNF: true, cellDates: false, cellStyles: true });
       var data = workbookToLuckysheet(wb);
       var truncated = data.some(function (s) { return s.truncated; });
+      var noteGroups = readNoteImages(b64);
       applyWorkbookData(data);
+      if (noteGroups.length) applyLoadedNotes(noteGroups, data.length);
       openedName = name || '';
       updateTitle();
       setStatus('已打开：' + openedName + (data.length > 1 ? '（' + data.length + ' 个工作表，底部可切换）' : '') +
@@ -1107,6 +1432,8 @@
     }
     // 每 2 秒检查一次变更并自动保存（关闭/隐藏窗口时再存一次）
     setInterval(save, 2000);
+    // 图片批注框兜底：切表、重载后 Luckysheet 可能只建空文本框/不建框，这里补齐
+    setInterval(noteSheetWatch, 500);
   } catch (e) {
     var el = document.getElementById('err');
     el.style.display = 'block';
