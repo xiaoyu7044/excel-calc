@@ -347,6 +347,23 @@
     cb.read().then(function (items) {
       var item = items && items[0];
       if (!item) return fallback();
+      // 剪贴板里是截图：走 Luckysheet 原生浮动图片（与 Ctrl+V 一致）
+      var imgType = '';
+      for (var ti = 0; ti < item.types.length; ti++) if (/^image\//.test(item.types[ti])) { imgType = item.types[ti]; break; }
+      if (imgType && luckysheet.insertImage) {
+        return item.getType(imgType).then(function (blob) {
+          return new Promise(function (resolve, reject) {
+            var fr = new FileReader();
+            fr.onload = function () { resolve(String(fr.result || '')); };
+            fr.onerror = function () { reject(new Error('read')); };
+            fr.readAsDataURL(blob);
+          });
+        }).then(function (dataUrl) {
+          if (!dataUrl) return fallback();
+          used = true;
+          luckysheet.insertImage(dataUrl);
+        });
+      }
       var htmlP = item.types.indexOf('text/html') > -1
         ? item.getType('text/html').then(function (b) { return b.text(); }) : Promise.resolve('');
       var txtP = item.types.indexOf('text/plain') > -1
@@ -576,16 +593,6 @@
         rcPaste();
       }
     });
-    // 「插入图片」：截住 Luckysheet 原生（打开隐藏文件选择框）的处理，改成读剪贴板图片 → 图片批注
-    menu.addEventListener('click', function (e) {
-      var t = e.target;
-      if (!t || !t.closest) return;
-      if (!t.closest('#luckysheetInsertImage')) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      menu.style.display = 'none';
-      noteInsertFromClipboard();
-    }, true);
   }
   if (typeof MutationObserver !== 'undefined' && document.body) {
     new MutationObserver(function () {
@@ -593,6 +600,21 @@
       noteFixBoxes();
     }).observe(document.body, { childList: true, subtree: true });
   }
+
+  /* 浮动图片：左键单击不激活（不弹右侧"图片设置"面板，也不隐藏图片）；
+   * 右键才进 Luckysheet 的图片编辑面板，同时拦掉浏览器/单元格右键菜单。 */
+  function isLuckyImg(t) {
+    return !!(t && t.closest && t.closest('#luckysheet-image-showBoxs .luckysheet-modal-dialog-image'));
+  }
+  window.addEventListener('mousedown', function (e) {
+    if (!isLuckyImg(e.target)) return;
+    if (e.button !== 2) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  window.addEventListener('contextmenu', function (e) {
+    if (!isLuckyImg(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
 
   function create(data, showSheetBar) {
     luckysheet.create({
@@ -609,14 +631,14 @@
       enableAddBackTop: false,
       userInfo: '',
       data: data,
-      // 右键菜单只留：插入行/列、插入图片（=剪贴板图片批注）、筛选（复制/粘贴走顶部小按钮）
+      // 右键菜单只留：插入行/列、筛选（复制/粘贴走顶部小按钮）；图片用 Ctrl+V / 右键粘贴
       cellRightClickConfig: {
         copy: false, copyAs: false, paste: false,
         insertRow: true, insertColumn: true,
         deleteRow: false, deleteColumn: false, deleteCell: false,
         hideRow: false, hideColumn: false, rowHeight: false, columnWidth: false,
         clear: false, matrix: false, sort: false,
-        filter: true, chart: false, image: true, link: false,
+        filter: true, chart: false, image: false, link: false,
         data: false, cellFormat: false
       }
     });
@@ -818,21 +840,48 @@
     return { colStart: colStart, rowStart: rowStart, colAt: colAt, rowAt: rowAt };
   }
 
+  // Luckysheet 原生图片对象（sheet.images[k]）→ 像素矩形（对应其 getImgItemParam）
+  function noteImgRect(o) {
+    if (!o) return null;
+    var d = o.default || {}, cr = o.crop || {};
+    var w = Number(d.width) || 0, h = Number(d.height) || 0;
+    var left = Number(d.left) || 0, top = Number(d.top) || 0;
+    if (cr.width && cr.height && (cr.width !== w || cr.height !== h)) {
+      w = Number(cr.width); h = Number(cr.height);
+      left += Number(cr.offsetLeft) || 0; top += Number(cr.offsetTop) || 0;
+    }
+    if (!(w > 0 && h > 0)) return null;
+    return { img: String(o.src || ''), left: Math.max(0, left), top: Math.max(0, top), width: Math.round(w), height: Math.round(h) };
+  }
+
+  var embedNoteWarn = '';
   function embedNoteImages(b64) {
-    if (!window.XLSX || !XLSX.CFB || !window.luckysheet) return b64;
+    embedNoteWarn = '';
+    if (!window.luckysheet || !luckysheet.getAllSheets) return b64;
     var sheets = luckysheet.getAllSheets() || [], groups = [];
     sheets.forEach(function (sh, i) {
-      var d = sh.data || [], arr = [], r, c, row, cell;
+      var d = sh.data || [], notes = [], imgs = [], r, c, row, cell;
       for (r = 0; r < d.length; r++) {
         row = d[r]; if (!row) continue;
         for (c = 0; c < row.length; c++) {
           cell = row[c];
-          if (cell && cell.ps && cell.ps.img && /^data:image\//.test(cell.ps.img)) arr.push({ r: r, c: c, ps: cell.ps });
+          if (cell && cell.ps && cell.ps.img && /^data:image\//.test(cell.ps.img)) notes.push({ r: r, c: c, ps: cell.ps });
         }
       }
-      if (arr.length) groups.push({ idx: i, notes: arr });
+      // 粘贴进来的截图是 Luckysheet 原生浮动图片（存在 sheet.images），之前导出完全没带上
+      var im = sh.images;
+      if (im && typeof im === 'object') {
+        Object.keys(im).forEach(function (k) {
+          var o = im[k];
+          if (!o || !/^data:image\//.test(String(o.src || ''))) return;
+          var rect = noteImgRect(o);
+          if (rect) imgs.push(rect);
+        });
+      }
+      if (notes.length || imgs.length) groups.push({ idx: i, notes: notes, imgs: imgs });
     });
     if (!groups.length) return b64;
+    if (!window.XLSX || !XLSX.CFB) throw new Error('缺少写包组件');
     var C = XLSX.CFB;
     var cfb = C.read(b64, { type: 'base64' });
     var paths = xlsxSheetPaths(cfb);
@@ -858,10 +907,19 @@
       while (relUsed[drawPath]) { drawN++; drawPath = 'xl/drawings/drawing' + drawN + '.xml'; }
       relUsed[drawPath] = 1;
       var anchors = '', dRels = '', pi = 0;
+      var items = [];
       g.notes.forEach(function (n) {
-        var ps = n.ps, a = noteDataUrlBytes(ps.img); if (!a) return;
-        var left = Math.max(0, Number(ps.left) || 0), top = Math.max(0, Number(ps.top) || 0);
-        var w = Math.max(1, Math.round(Number(ps.width) || 160)), h = Math.max(1, Math.round(Number(ps.height) || 120));
+        var ps = n.ps;
+        items.push({ img: ps.img, left: Math.max(0, Number(ps.left) || 0), top: Math.max(0, Number(ps.top) || 0),
+                     width: Math.max(1, Math.round(Number(ps.width) || 160)), height: Math.max(1, Math.round(Number(ps.height) || 120)) });
+      });
+      (g.imgs || []).forEach(function (it) { items.push(it); });
+      var skipped = 0;
+      items.forEach(function (it) {
+        var a = noteDataUrlBytes(it.img);
+        if (!a) { skipped++; return; }
+        var left = Math.max(0, it.left), top = Math.max(0, it.top);
+        var w = Math.max(1, Math.round(it.width)), h = Math.max(1, Math.round(it.height));
         mediaN++;
         var media = 'xl/media/noteimg' + mediaN + '.' + a.ext;
         cfbPut(cfb, media, a.bytes);
@@ -882,6 +940,7 @@
           '<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>' +
           '<xdr:clientData/></xdr:oneCellAnchor>';
       });
+      if (skipped) embedNoteWarn = '有 ' + skipped + ' 张图片格式不支持写入（仅支持 png/jpg/gif）';
       if (!pi) return;
       cfbPut(cfb, drawPath, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' + anchors + '</xdr:wsDr>');
       cfbPut(cfb, partRelsPath(drawPath), '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + dRels + '</Relationships>');
@@ -961,58 +1020,35 @@
     } catch (e) {}
     return out;
   }
-  function applyLoadedNotes(groups, sheetCount) {
-    if (!groups || !groups.length) return;
-    var tries = 0;
-    setTimeout(function step() {
-      try {
-        var all = window.luckysheet && luckysheet.getAllSheets ? luckysheet.getAllSheets() : null;
-        var s0 = window.luckysheet && luckysheet.getSheet ? luckysheet.getSheet() : null;
-        if (!all || !s0 || !luckysheet.flowdata || (sheetCount && all.length !== sheetCount) ||
-            !s0.data || !s0.data.length || !s0.data[0]) throw new Error('not ready');
-        var cur = 0;
-        try { cur = luckysheet.getSheet().index; } catch (e0) {}
-        groups.forEach(function (g) {
-          if (String(g.idx) !== String(luckysheet.getSheet().index)) {
-            try { luckysheet.setSheetActive(g.idx); } catch (e1) { return; }
-          }
-          var sh = luckysheet.getSheet() || {};
-          var nb = noteBounds(sh);
-          var fd = luckysheet.flowdata(); if (!fd) return;
-          g.items.forEach(function (it) {
-            var x0 = nb.colStart(it.c), y0 = nb.rowStart(it.r);
-            var left = Math.round(x0 + it.dx / NOTE_EMU), top = Math.round(y0 + it.dy / NOTE_EMU);
-            var cx = it.cx, cy = it.cy;
-            if (!(cx > 0 && cy > 0) && it.toC != null) {
-              // twoCellAnchor：用起止锚点像素差算宽高
-              cx = Math.max(1, Math.round((nb.colStart(it.toC) + it.toDx / NOTE_EMU - (x0 + it.dx / NOTE_EMU)) * NOTE_EMU));
-              cy = Math.max(1, Math.round((nb.rowStart(it.toR) + it.toDy / NOTE_EMU - (y0 + it.dy / NOTE_EMU)) * NOTE_EMU));
-            }
-            var w = Math.max(1, Math.round((cx || 0) / NOTE_EMU)), h = Math.max(1, Math.round((cy || 0) / NOTE_EMU));
-            var tr = it.r, tc = it.c;
-            // 一个格只能挂一个 ps：同格多张图时顺延挂到右侧格（位置仍按绝对像素放）
-            while (fd[tr] && fd[tr][tc] && fd[tr][tc].ps && fd[tr][tc].ps.img) tc++;
-            if (!fd[tr]) fd[tr] = [];
-            var cell = fd[tr][tc];
-            if (!cell) { cell = {}; fd[tr][tc] = cell; }
-            cell.ps = {
-              left: left, top: top,
-              width: w, height: h, value: '', isshow: true, img: it.dataUrl,
-              iw: Math.max(1, w - 2), ih: Math.max(1, h - 2)
-            };
-            noteBuildBox(tr, tc);
-          });
-        });
-        if (cur !== undefined && cur !== null && cur !== luckysheet.getSheet().index) {
-          try { luckysheet.setSheetActive(String(cur)); } catch (e2) {}
+  /* 把 xlsx 里读到的图片注入 data（Luckysheet 原生浮动图片），在 luckysheet.create 之前调用 */
+  function applyLoadedImagesToData(data, groups) {
+    if (!data || !groups || !groups.length) return;
+    groups.forEach(function (g) {
+      var sh = data[g.idx]; if (!sh) return;
+      var nb = noteBounds(sh);
+      var images = (sh.images && typeof sh.images === 'object') ? sh.images : {};
+      var n = 0, stamp = Date.now();
+      g.items.forEach(function (it) {
+        var x0 = nb.colStart(it.c), y0 = nb.rowStart(it.r);
+        var left = Math.round(x0 + it.dx / NOTE_EMU), top = Math.round(y0 + it.dy / NOTE_EMU);
+        var cx = it.cx, cy = it.cy;
+        if (!(cx > 0 && cy > 0) && it.toC != null) {
+          // twoCellAnchor：用起止锚点像素差算宽高
+          cx = Math.max(1, Math.round((nb.colStart(it.toC) + it.toDx / NOTE_EMU - (x0 + it.dx / NOTE_EMU)) * NOTE_EMU));
+          cy = Math.max(1, Math.round((nb.rowStart(it.toR) + it.toDy / NOTE_EMU - (y0 + it.dy / NOTE_EMU)) * NOTE_EMU));
         }
-        try { luckysheet.refresh(); } catch (e3) {}
-        try { save(); } catch (e4) {}
-        return;
-      } catch (e) {
-        if (tries++ < 60) { setTimeout(step, 100); return; }
-      }
-    }, 300);
+        var w = Math.max(1, Math.round((cx || 0) / NOTE_EMU)), h = Math.max(1, Math.round((cy || 0) / NOTE_EMU));
+        n++;
+        images['img_' + g.idx + '_' + n + '_' + stamp] = {
+          type: '3', src: it.dataUrl, originWidth: w, originHeight: h,
+          default: { width: w, height: h, left: left, top: top },
+          crop: { width: w, height: h, offsetLeft: 0, offsetTop: 0 },
+          isFixedPos: false, fixedLeft: null, fixedTop: null,
+          border: { width: 0, radius: 0, style: 'solid', color: '#000' }
+        };
+      });
+      if (n) sh.images = images;
+    });
   }
   // 切换工作表后 Luckysheet 不会给 ps.img 建框 → 兜底补框
   function noteEnsureBoxes() {
@@ -1056,7 +1092,8 @@
       var base = (openedName || '').replace(/\.(xlsx|xlsm|xls|csv)$/i, '');
       var name = (base || '计算表') + '-' + stamp() + '.xlsx';
       var b64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64', compression: true });
-      try { b64 = embedNoteImages(b64); } catch (eN) { /* 补图失败不影响表格本身导出 */ }
+      try { b64 = embedNoteImages(b64); }
+      catch (eN) { embedNoteWarn = '图片未能写入: ' + (eN && eN.message ? eN.message : eN); }
       var host = window.chrome && window.chrome.webview;
       if (host && host.postMessage) {
         setStatus('保存中…');
@@ -1074,7 +1111,8 @@
         a.click();
         document.body.removeChild(a);
         setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
-        setStatus('已导出：' + name);
+        setStatus('已导出：' + name + (embedNoteWarn ? '（' + embedNoteWarn + '）' : ''), !!embedNoteWarn);
+        embedNoteWarn = '';
       }
     } catch (e) {
       setStatus('导出失败：' + (e && e.message ? e.message : e), true);
@@ -1086,7 +1124,8 @@
   window.__exportXlsx = exportXlsx;
   window.__buildWorkbook = buildWorkbook;
   window.__onSaveResult = function (ok, text) {
-    setStatus(ok ? String(text || '已保存') : String(text || '已取消保存'), !ok);
+    setStatus((ok ? String(text || '已保存') : String(text || '已取消保存')) + (embedNoteWarn ? '（' + embedNoteWarn + '）' : ''), !ok || !!embedNoteWarn);
+    embedNoteWarn = '';
   };
   saveBtn.addEventListener('click', exportXlsx);
 
@@ -1235,8 +1274,8 @@
       var data = workbookToLuckysheet(wb);
       var truncated = data.some(function (s) { return s.truncated; });
       var noteGroups = readNoteImages(b64);
+      if (noteGroups.length) applyLoadedImagesToData(data, noteGroups);
       applyWorkbookData(data);
-      if (noteGroups.length) applyLoadedNotes(noteGroups, data.length);
       openedName = name || '';
       updateTitle();
       setStatus('已打开：' + openedName + (data.length > 1 ? '（' + data.length + ' 个工作表，底部可切换）' : '') +
@@ -1301,6 +1340,8 @@
       }
       var cfg = sheets[0].config || {};
       if (cfg.merge && Object.keys(cfg.merge).length) return true;
+      var im = sheets[0].images;
+      if (im && typeof im === 'object' && Object.keys(im).length) return true;
     } catch (e) {}
     return false;
   }
