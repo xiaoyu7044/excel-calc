@@ -342,32 +342,36 @@
       var src = menuEl && menuEl.querySelector('#luckysheet-copy-paste');
       if (src) src.click();  // 兜底走 Luckysheet 原逻辑（无剪贴板权限时会提示用 Ctrl+V）
     }
+    function pasteImage(item, imgType) {
+      if (!luckysheet.insertImage) { fallback(); return; }
+      item.getType(imgType).then(function (blob) {
+        return new Promise(function (resolve, reject) {
+          var fr = new FileReader();
+          fr.onload = function () { resolve(String(fr.result || '')); };
+          fr.onerror = function () { reject(new Error('read')); };
+          fr.readAsDataURL(blob);
+        });
+      }).then(function (dataUrl) {
+        if (!dataUrl || !luckysheet.insertImage) { fallback(); return; }
+        used = true;
+        luckysheet.insertImage(dataUrl, { success: function () {
+          setStatus('已粘贴图片');
+          try { save(); } catch (eS) {}
+        } });
+      }).catch(function () { fallback(); });
+    }
     var cb = navigator.clipboard;
     if (!cb || !cb.read) { fallback(); return; }
     cb.read().then(function (items) {
       var item = items && items[0];
       if (!item) return fallback();
-      // 剪贴板里是截图：走 Luckysheet 原生浮动图片（与 Ctrl+V 一致）
       var imgType = '';
       for (var ti = 0; ti < item.types.length; ti++) if (/^image\//.test(item.types[ti])) { imgType = item.types[ti]; break; }
-      if (imgType && luckysheet.insertImage) {
-        return item.getType(imgType).then(function (blob) {
-          return new Promise(function (resolve, reject) {
-            var fr = new FileReader();
-            fr.onload = function () { resolve(String(fr.result || '')); };
-            fr.onerror = function () { reject(new Error('read')); };
-            fr.readAsDataURL(blob);
-          });
-        }).then(function (dataUrl) {
-          if (!dataUrl) return fallback();
-          used = true;
-          luckysheet.insertImage(dataUrl);
-        });
-      }
       var htmlP = item.types.indexOf('text/html') > -1
         ? item.getType('text/html').then(function (b) { return b.text(); }) : Promise.resolve('');
       var txtP = item.types.indexOf('text/plain') > -1
         ? item.getType('text/plain').then(function (b) { return b.text(); }) : Promise.resolve('');
+      // 文本/表格优先；只有纯图片（如截图）才贴成浮动图片
       return Promise.all([htmlP, txtP]).then(function (res) {
         var rows = res[0] ? rcParseHtml(res[0]) : null;
         if (!rows && res[1]) {
@@ -375,13 +379,15 @@
           if (/<table[\s>]/i.test(res[1])) rows = rcParseHtml(res[1]);
           if (!rows) rows = res[1].replace(/\r/g, '').split('\n').map(function (l) { return l.split('\t'); });
         }
-        if (rows && rows.length && rows[0] && rows[0].length) { used = true; rcApplyPaste(rows); }
-        else fallback();
+        if (rows && rows.length && rows[0] && rows[0].length) { used = true; rcApplyPaste(rows); return; }
+        if (imgType) return pasteImage(item, imgType);
+        fallback();
       });
     }).catch(function () { fallback(); });
   }
 
-  /* ---------- 图片批注：右键「插入图片」读取剪贴板图片，贴成单元格批注 ---------- */
+  /* ---------- 旧版图片批注(ps)：仅兼容历史存档的显示/导出 ----------
+   * 现在截图粘贴进表格的是 Luckysheet 原生浮动图片（sheet.images），不再是 ps 批注 */
   function noteGetCell(r, c) {
     try {
       var fd = luckysheet.flowdata();
@@ -395,59 +401,6 @@
     var colLeft = (vdc && vdc.length && c > 0) ? vdc[Math.min(c - 1, vdc.length - 1)] : 0;
     var rowTop = (vdr && vdr.length && r > 0) ? vdr[Math.min(r - 1, vdr.length - 1)] : 0;
     return { right: colRight + 18, left: colLeft - 18, top: Math.max(2, rowTop - 18), colRight: colRight, colLeft: colLeft };
-  }
-  function noteDims(dataUrl, cb) {
-    var img = new Image();
-    img.onload = function () { cb(img.naturalWidth || 1, img.naturalHeight || 1); };
-    img.onerror = function () { cb(1, 1); };
-    img.src = dataUrl;
-  }
-  // 大图压到最长边 760px 的 JPEG，避免 localStorage 存爆、体积离谱
-  function noteShrink(dataUrl, nw, nh, cb) {
-    if (dataUrl.length <= 300 * 1024 && Math.max(nw, nh) <= 760) { cb(dataUrl, nw, nh); return; }
-    var sc = Math.min(1, 760 / Math.max(nw, nh));
-    var w = Math.max(1, Math.round(nw * sc)), h = Math.max(1, Math.round(nh * sc));
-    var img = new Image();
-    img.onload = function () {
-      try {
-        var cv = document.createElement('canvas'); cv.width = w; cv.height = h;
-        var g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
-        var out = cv.toDataURL('image/jpeg', 0.86);
-        if (out && out.length < dataUrl.length) cb(out, w, h); else cb(dataUrl, nw, nh);
-      } catch (e) { cb(dataUrl, nw, nh); }
-    };
-    img.onerror = function () { cb(dataUrl, nw, nh); };
-    img.src = dataUrl;
-  }
-  function noteInsert(r, c, dataUrl, iw, ih) {
-    var fd;
-    try { fd = luckysheet.flowdata(); } catch (e) { return false; }
-    if (!fd || !fd[r]) return false;
-    var cell = fd[r][c];
-    if (!cell) { cell = {}; fd[r][c] = cell; }
-    if (cell.ps && cell.ps.img) noteRemoveBox(r, c);
-    var bw = iw + 2, bh = ih + 2, pos = noteBoxPos(r, c), left = pos.right, top = pos.top;
-    // 460px 窄面板：右侧放不下就挪到单元格左侧，两侧都放不下就夹紧到可视区内，避免被裁掉
-    try {
-      var main = document.getElementById('luckysheet-cell-main');
-      var sl = main ? main.scrollLeft : 0, st = main ? main.scrollTop : 0;
-      var viewRight = sl + (main ? main.clientWidth : 414) - 4;
-      var viewBottom = st + (main ? main.clientHeight : 480) - 4;
-      if (left + bw > viewRight) {
-        if (pos.colLeft - bw - 8 >= 2) left = pos.colLeft - bw - 8;
-        else left = Math.min(left, viewRight - bw);
-      }
-      if (left < 2) left = 2;
-      if (top + bh > viewBottom) top = Math.max(2, viewBottom - bh);
-    } catch (e2) {}
-    cell.ps = {
-      left: left, top: top, width: bw, height: bh,
-      value: '', isshow: true, img: dataUrl, iw: iw, ih: ih
-    };
-    noteBuildBox(r, c);
-    try { luckysheet.refresh(); } catch (e3) {}
-    try { save(); } catch (e4) {}
-    return true;
   }
   function noteRemoveBox(r, c) {
     var el = document.getElementById('luckysheet-postil-show_' + r + '_' + c);
@@ -529,46 +482,6 @@
       noteBuildBox(r, c);
     }
   }
-  function noteInsertFromClipboard() {
-    var sel = rcGetSel();
-    if (!sel) { setStatus('请先选中要插入图片的单元格', true); return; }
-    var cb = navigator.clipboard;
-    if (!cb || !cb.read) { setStatus('当前环境不支持读取剪贴板图片', true); return; }
-    cb.read().then(function (items) {
-      var p = null, k, j, it, ty;
-      for (k = 0; k < items.length && !p; k++) {
-        it = items[k]; ty = null;
-        for (j = 0; j < it.types.length; j++) {
-          if (/^image\//.test(it.types[j])) ty = it.types[j];
-        }
-        if (ty) p = it.getType(ty);
-      }
-      if (!p) throw new Error('empty');
-      return p;
-    }).then(function (blob) {
-      return new Promise(function (resolve, reject) {
-        var fr = new FileReader();
-        fr.onload = function () { resolve(String(fr.result || '')); };
-        fr.onerror = function () { reject(new Error('read')); };
-        fr.readAsDataURL(blob);
-      });
-    }).then(function (dataUrl) {
-      if (!/^data:image\//.test(dataUrl)) throw new Error('bad');
-      noteDims(dataUrl, function (nw, nh) {
-        noteShrink(dataUrl, nw, nh, function (outUrl, w, h) {
-          var maxW = 216, maxH = 176;
-          var sc = Math.min(1, maxW / w, maxH / h);
-          var iw = Math.max(24, Math.round(w * sc)), ih = Math.max(24, Math.round(h * sc));
-          var sel2 = rcGetSel() || sel;
-          if (noteInsert(sel2.r0, sel2.c0, outUrl, iw, ih)) setStatus('已插入图片批注 ' + iw + '×' + ih);
-          else setStatus('插入图片批注失败', true);
-        });
-      });
-    }).catch(function () {
-      setStatus('剪贴板里没有图片（请先截图或复制图片）', true);
-    });
-  }
-
   function installRightClickMenu() {
     var menu = document.getElementById('luckysheet-rightclick-menu');
     if (!menu || document.getElementById('calc-rc-quick')) return;
@@ -844,14 +757,30 @@
   function noteImgRect(o) {
     if (!o) return null;
     var d = o.default || {}, cr = o.crop || {};
-    var w = Number(d.width) || 0, h = Number(d.height) || 0;
-    var left = Number(d.left) || 0, top = Number(d.top) || 0;
-    if (cr.width && cr.height && (cr.width !== w || cr.height !== h)) {
+    var dw = Number(d.width) || 0, dh = Number(d.height) || 0;
+    var w = dw, h = dh;
+    var fixed = !!o.isFixedPos;
+    var left = Number(fixed ? o.fixedLeft : d.left) || 0;
+    var top = Number(fixed ? o.fixedTop : d.top) || 0;
+    if (fixed) { left += Number(cr.offsetLeft) || 0; top += Number(cr.offsetTop) || 0; }
+    var rect = { img: String(o.src || ''), left: left, top: top, width: w, height: h };
+    if (cr.width && cr.height && (cr.width !== dw || cr.height !== dh)) {
       w = Number(cr.width); h = Number(cr.height);
-      left += Number(cr.offsetLeft) || 0; top += Number(cr.offsetTop) || 0;
+      var ol = Number(cr.offsetLeft) || 0, ot = Number(cr.offsetTop) || 0;
+      if (!fixed) { left += ol; top += ot; }
+      if (dw > 0 && dh > 0) {
+        // 裁剪区域 → OOXML srcRect（千分之一百分比，相对原图显示尺寸 default）
+        var sl = Math.max(0, Math.min(1, ol / dw)), st = Math.max(0, Math.min(1, ot / dh));
+        var sr = Math.max(0, Math.min(1, 1 - (ol + w) / dw)), sb = Math.max(0, Math.min(1, 1 - (ot + h) / dh));
+        if (sl + sr <= 0.999 && st + sb <= 0.999) {
+          rect.srcRect = { l: Math.round(sl * 100000), t: Math.round(st * 100000), r: Math.round(sr * 100000), b: Math.round(sb * 100000) };
+        }
+      }
     }
     if (!(w > 0 && h > 0)) return null;
-    return { img: String(o.src || ''), left: Math.max(0, left), top: Math.max(0, top), width: Math.round(w), height: Math.round(h) };
+    rect.left = Math.max(0, left); rect.top = Math.max(0, top);
+    rect.width = Math.round(w); rect.height = Math.round(h);
+    return rect;
   }
 
   var embedNoteWarn = '';
@@ -930,13 +859,15 @@
         var c0 = colAt(left), r0 = rowAt(top);
         var ox = Math.round((left - colStart(c0)) * NOTE_EMU), oy = Math.round((top - rowStart(r0)) * NOTE_EMU);
         var cx = Math.round(w * NOTE_EMU), cy = Math.round(h * NOTE_EMU);
+        var srcRectXml = it.srcRect
+          ? '<a:srcRect l="' + it.srcRect.l + '" t="' + it.srcRect.t + '" r="' + it.srcRect.r + '" b="' + it.srcRect.b + '"/>' : '';
         pi++;
         dRels += '<Relationship Id="rId' + pi + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/noteimg' + mediaN + '.' + a.ext + '"/>';
         anchors += '<xdr:oneCellAnchor>' +
           '<xdr:from><xdr:col>' + c0 + '</xdr:col><xdr:colOff>' + ox + '</xdr:colOff><xdr:row>' + r0 + '</xdr:row><xdr:rowOff>' + oy + '</xdr:rowOff></xdr:from>' +
           '<xdr:ext cx="' + cx + '" cy="' + cy + '"/>' +
           '<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="' + (pi + 1) + '" name="图片 ' + (g.idx + 1) + '-' + pi + '"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>' +
-          '<xdr:blipFill><a:blip r:embed="rId' + pi + '"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>' +
+          '<xdr:blipFill><a:blip r:embed="rId' + pi + '"/>' + srcRectXml + '<a:stretch><a:fillRect/></a:stretch></xdr:blipFill>' +
           '<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>' +
           '<xdr:clientData/></xdr:oneCellAnchor>';
       });
@@ -955,8 +886,9 @@
       cfbPut(cfb, relPath, relTxt);
       var sx = cfbText(cfb, sp) || '';
       if (sx.indexOf('<drawing ') < 0) {
-        if (sx.indexOf('<legacyDrawing') >= 0) sx = sx.replace(/(<legacyDrawing\b)/, '<drawing r:id="' + newId + '"/>$1');
-        else sx = sx.replace('</worksheet>', '<drawing r:id="' + newId + '"/></worksheet>');
+        // 按 CT_Worksheet 元素顺序：drawing 必须在 legacyDrawing/legacyDrawingHF/picture/oleObjects/controls/webPublishItems/tableParts/extLst 之前
+        var mS = /<legacyDrawingHF\b|<legacyDrawing\b|<picture\b|<oleObjects\b|<controls\b|<webPublishItems\b|<tableParts\b|<extLst\b|<\/worksheet>/.exec(sx);
+        if (mS) sx = sx.slice(0, mS.index) + '<drawing r:id="' + newId + '"/>' + sx.slice(mS.index);
       }
       cfbPut(cfb, sp, sx);
       ct = ct.replace('</Types>', '<Override PartName="/' + drawPath + '" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>');
@@ -1003,8 +935,12 @@
             toR = parseInt(childByName(to, 'row') && childByName(to, 'row').textContent, 10) || 0;
             toDy = parseInt(childByName(to, 'rowOff') && childByName(to, 'rowOff').textContent, 10) || 0;
           }
-          var innerNodes = nodes[k].getElementsByTagName('*'), blip = null, j;
-          for (j = 0; j < innerNodes.length; j++) if ((innerNodes[j].localName || '') === 'blip') { blip = innerNodes[j]; break; }
+          var innerNodes = nodes[k].getElementsByTagName('*'), blip = null, srcRect = null, j;
+          for (j = 0; j < innerNodes.length; j++) {
+            var inName = innerNodes[j].localName || '';
+            if (inName === 'blip' && !blip) blip = innerNodes[j];
+            if (inName === 'srcRect' && !srcRect) srcRect = innerNodes[j];
+          }
           if (!blip) continue;
           var embed = blip.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'embed') || blip.getAttribute('r:embed');
           if (!embed || !drm[embed]) continue;
@@ -1013,7 +949,13 @@
           var u = (me.content instanceof Uint8Array) ? me.content : new Uint8Array(me.content);
           var ext2 = (media.split('.').pop() || 'png').toLowerCase();
           var mime = (ext2 === 'jpg' || ext2 === 'jpeg') ? 'image/jpeg' : ('image/' + ext2);
-          items.push({ r: row, c: col, dx: colOff, dy: rowOff, cx: cx, cy: cy, toC: toC, toDx: toDx, toR: toR, toDy: toDy, dataUrl: 'data:' + mime + ';base64,' + bytesToB64(u) });
+          var sr = null;
+          if (srcRect) {
+            var sl = parseInt(srcRect.getAttribute('l'), 10) || 0, st = parseInt(srcRect.getAttribute('t'), 10) || 0;
+            var sr2 = parseInt(srcRect.getAttribute('r'), 10) || 0, sb = parseInt(srcRect.getAttribute('b'), 10) || 0;
+            if (sl || st || sr2 || sb) sr = { l: sl, t: st, r: sr2, b: sb };
+          }
+          items.push({ r: row, c: col, dx: colOff, dy: rowOff, cx: cx, cy: cy, toC: toC, toDx: toDx, toR: toR, toDy: toDy, srcRect: sr, dataUrl: 'data:' + mime + ';base64,' + bytesToB64(u) });
         }
         if (items.length) out.push({ idx: idx, items: items });
       });
@@ -1038,11 +980,24 @@
           cy = Math.max(1, Math.round((nb.rowStart(it.toR) + it.toDy / NOTE_EMU - (y0 + it.dy / NOTE_EMU)) * NOTE_EMU));
         }
         var w = Math.max(1, Math.round((cx || 0) / NOTE_EMU)), h = Math.max(1, Math.round((cy || 0) / NOTE_EMU));
+        // 有 srcRect（Excel 里被裁剪过）→ 还原 Luckysheet 的 default/crop 双尺寸
+        var dw = w, dh = h, ol = 0, ot = 0;
+        if (it.srcRect) {
+          var lf = (it.srcRect.l || 0) / 100000, tf = (it.srcRect.t || 0) / 100000;
+          var rf = (it.srcRect.r || 0) / 100000, bf = (it.srcRect.b || 0) / 100000;
+          var fx = 1 - lf - rf, fy = 1 - tf - bf;
+          if (fx > 0.02 && fy > 0.02) {
+            dw = Math.max(w + 1, Math.round(w / fx));
+            dh = Math.max(h + 1, Math.round(h / fy));
+            ol = Math.round(lf * dw); ot = Math.round(tf * dh);
+            left -= ol; top -= ot;
+          }
+        }
         n++;
         images['img_' + g.idx + '_' + n + '_' + stamp] = {
-          type: '3', src: it.dataUrl, originWidth: w, originHeight: h,
-          default: { width: w, height: h, left: left, top: top },
-          crop: { width: w, height: h, offsetLeft: 0, offsetTop: 0 },
+          type: '3', src: it.dataUrl, originWidth: dw, originHeight: dh,
+          default: { width: dw, height: dh, left: left, top: top },
+          crop: { width: w, height: h, offsetLeft: ol, offsetTop: ot },
           isFixedPos: false, fixedLeft: null, fixedTop: null,
           border: { width: 0, radius: 0, style: 'solid', color: '#000' }
         };
