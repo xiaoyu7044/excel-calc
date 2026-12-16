@@ -99,6 +99,18 @@
     float: none; width: auto; max-width: 42%; flex: 0 1 auto;
     padding: 0 0 0 4px; box-sizing: border-box;
   }
+
+  /* 精简右键菜单：顶部一行「复制 / 粘贴」小按钮，菜单整体不超出视口 */
+  #luckysheet-rightclick-menu { max-height: calc(100vh - 8px); overflow-y: auto !important; box-sizing: border-box; }
+  #calc-rc-quick { display: flex; gap: 4px; padding: 6px 8px 4px; box-sizing: border-box; }
+  .calc-rc-btn {
+    flex: 1 1 0; height: 24px; padding: 0 6px; line-height: 22px;
+    font: 12px "Microsoft YaHei", "Segoe UI", sans-serif; color: #333; background: #fff;
+    border: 1px solid #c9d3de; border-radius: 4px; cursor: pointer;
+    box-sizing: border-box; white-space: nowrap;
+  }
+  .calc-rc-btn:hover { background: #e8f1fb; border-color: #1d6bb8; color: #14508f; }
+  .calc-rc-btn:active { background: #d7e7f8; }
 </style>
 </head>
 <body>
@@ -233,6 +245,132 @@
     } catch (e) {}
   }
 
+  /* 精简右键菜单：顶部一行「复制 / 粘贴」小按钮（原菜单项由 cellRightClickConfig 关掉） */
+  var rcQuickClip = null;   // 本工具内最近一次复制的二维数据（系统剪贴板 API 不可用时兜底）
+
+  function rcGetSel() {
+    try {
+      var s = luckysheet.getluckysheet_select_save();
+      if (!s || !s.length) return null;
+      var a = s[0];
+      return { r0: a.row[0], r1: a.row[1], c0: a.column[0], c1: a.column[1] };
+    } catch (e) { return null; }
+  }
+  function rcSnapshot() {
+    var sel = rcGetSel();
+    if (!sel) return null;
+    var out = [];
+    for (var r = sel.r0; r <= sel.r1; r++) {
+      var line = [];
+      for (var c = sel.c0; c <= sel.c1; c++) line.push(luckysheet.getCellValue(r, c));
+      out.push(line);
+    }
+    return out;
+  }
+  function rcCoerce(v) {
+    if (typeof v === 'string') {
+      var s = v.trim();
+      if (s !== '' && /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s)) return Number(s);
+      return v;
+    }
+    return v === undefined || v === null ? '' : v;
+  }
+  function rcParseHtml(html) {
+    try {
+      var doc = new DOMParser().parseFromString(html, 'text/html');
+      var table = doc.querySelector('table');
+      if (!table) return null;
+      var rows = [];
+      Array.prototype.forEach.call(table.querySelectorAll('tr'), function (tr) {
+        var cells = [];
+        Array.prototype.forEach.call(tr.querySelectorAll('td,th'), function (td) { cells.push(td.textContent); });
+        rows.push(cells);
+      });
+      return rows.length ? rows : null;
+    } catch (e) { return null; }
+  }
+  function rcApplyPaste(rows) {
+    var sel = rcGetSel();
+    if (!sel || !rows || !rows.length) return;
+    var nr = rows.length, nc = 0, i, j;
+    for (i = 0; i < nr; i++) if (rows[i].length > nc) nc = rows[i].length;
+    if (!nc) return;
+    // 选区比来源大时按 Excel 习惯平铺填充；比来源小时铺开成来源大小
+    var h = Math.max(sel.r1 - sel.r0 + 1, nr), w = Math.max(sel.c1 - sel.c0 + 1, nc);
+    var data = [];
+    for (i = 0; i < h; i++) {
+      var line = [];
+      for (j = 0; j < w; j++) {
+        var v = rows[i % nr][j % nc];
+        line.push(rcCoerce(v === undefined ? '' : v));
+      }
+      data.push(line);
+    }
+    luckysheet.setRangeValue(data, { range: { row: [sel.r0, sel.r0 + h - 1], column: [sel.c0, sel.c0 + w - 1] } });
+  }
+  function rcPaste() {
+    var used = false;
+    function fallback() {
+      if (used) return;
+      used = true;
+      if (rcQuickClip) { rcApplyPaste(rcQuickClip); return; }
+      var menuEl = document.getElementById('luckysheet-rightclick-menu');
+      var src = menuEl && menuEl.querySelector('#luckysheet-copy-paste');
+      if (src) src.click();  // 兜底走 Luckysheet 原逻辑（无剪贴板权限时会提示用 Ctrl+V）
+    }
+    var cb = navigator.clipboard;
+    if (!cb || !cb.read) { fallback(); return; }
+    cb.read().then(function (items) {
+      var item = items && items[0];
+      if (!item) return fallback();
+      var htmlP = item.types.indexOf('text/html') > -1
+        ? item.getType('text/html').then(function (b) { return b.text(); }) : Promise.resolve('');
+      var txtP = item.types.indexOf('text/plain') > -1
+        ? item.getType('text/plain').then(function (b) { return b.text(); }) : Promise.resolve('');
+      return Promise.all([htmlP, txtP]).then(function (res) {
+        var rows = res[0] ? rcParseHtml(res[0]) : null;
+        if (!rows && res[1]) {
+          // 从本工具复制时系统剪贴板里是 Luckysheet 的表格 HTML 字符串（text/plain）
+          if (/<table[\s>]/i.test(res[1])) rows = rcParseHtml(res[1]);
+          if (!rows) rows = res[1].replace(/\r/g, '').split('\n').map(function (l) { return l.split('\t'); });
+        }
+        if (rows && rows.length && rows[0] && rows[0].length) { used = true; rcApplyPaste(rows); }
+        else fallback();
+      });
+    }).catch(function () { fallback(); });
+  }
+
+  function installRightClickMenu() {
+    var menu = document.getElementById('luckysheet-rightclick-menu');
+    if (!menu || document.getElementById('calc-rc-quick')) return;
+    var row = document.createElement('div');
+    row.id = 'calc-rc-quick';
+    row.className = 'luckysheet-mousedown-cancel';
+    row.innerHTML = '<button type="button" id="calc-rc-copy" class="calc-rc-btn luckysheet-mousedown-cancel">复制</button>' +
+                    '<button type="button" id="calc-rc-paste" class="calc-rc-btn luckysheet-mousedown-cancel">粘贴</button>';
+    menu.insertBefore(row, menu.firstChild);
+    row.addEventListener('click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('button') : null;
+      if (!b) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (b.id === 'calc-rc-copy') {
+        rcQuickClip = rcSnapshot();
+        // 页面里有同 id 的隐藏模板节点，必须限定在右键菜单内找真正的菜单项
+        var src = menu.querySelector('#luckysheet-copy-btn');
+        if (src) src.click(); else menu.style.display = 'none';
+      } else {
+        menu.style.display = 'none';   // 先关菜单，再异步读系统剪贴板
+        rcPaste();
+      }
+    });
+  }
+  if (typeof MutationObserver !== 'undefined' && document.body) {
+    new MutationObserver(function () {
+      if (!document.getElementById('calc-rc-quick')) installRightClickMenu();
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+
   function create(data, showSheetBar) {
     luckysheet.create({
       container: 'luckysheet',
@@ -247,8 +385,19 @@
       enableAddRow: false,
       enableAddBackTop: false,
       userInfo: '',
-      data: data
+      data: data,
+      // 右键菜单只留：插入行/列、插入图片/链接、图表、筛选（复制/粘贴走顶部小按钮）
+      cellRightClickConfig: {
+        copy: false, copyAs: false, paste: false,
+        insertRow: true, insertColumn: true,
+        deleteRow: false, deleteColumn: false, deleteCell: false,
+        hideRow: false, hideColumn: false, rowHeight: false, columnWidth: false,
+        clear: false, matrix: false, sort: false,
+        filter: true, chart: true, image: true, link: true,
+        data: false, cellFormat: false
+      }
     });
+    installRightClickMenu();
   }
 
   /* ---------- 导出 .xlsx ---------- */
