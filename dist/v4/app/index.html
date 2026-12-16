@@ -250,6 +250,7 @@
   }
 
   var lastJson = '';
+  var quotaWarned = false;
   function save() {
     try {
       if (!window.luckysheet || !luckysheet.getAllSheets) return;
@@ -257,8 +258,15 @@
       if (s && s !== lastJson) {
         localStorage.setItem(LS_KEY, s);
         lastJson = s;
+        quotaWarned = false;
       }
-    } catch (e) {}
+    } catch (e) {
+      // 本地存档写满（图片批注多）时提示一次，避免静默丢自动保存
+      if (!quotaWarned && e && (/quota/i.test(String(e.name)) || /quota/i.test(String(e.message)))) {
+        quotaWarned = true;
+        setStatus('自动存档失败：本地存储已满，请用「保存 Excel」备份', true);
+      }
+    }
   }
 
   /* 精简右键菜单：顶部一行「复制 / 粘贴」小按钮（原菜单项由 cellRightClickConfig 关掉） */
@@ -670,7 +678,7 @@
         var cols = [];
         Object.keys(cfg.columnlen).forEach(function (c) {
           var px = cfg.columnlen[c];
-          if (typeof px === 'number' && px > 0) cols[+c] = { wch: Math.max(4, Math.round((px - 5) / 7)) };
+          if (typeof px === 'number' && px > 0) cols[+c] = { wpx: Math.max(1, Math.round(px)) };
         });
         if (cols.length) ws['!cols'] = cols;
       }
@@ -678,7 +686,7 @@
         var rows = [];
         Object.keys(cfg.rowlen).forEach(function (r) {
           var px = cfg.rowlen[r];
-          if (typeof px === 'number' && px > 0) rows[+r] = { hpt: Math.max(12, Math.round(px * 0.75)) };
+          if (typeof px === 'number' && px > 0) rows[+r] = { hpt: Math.max(12, Math.round(px * 75) / 100) };
         });
         if (rows.length) ws['!rows'] = rows;
       }
@@ -927,9 +935,18 @@
           var extEl = childByName(nodes[k], 'ext');
           var cx = extEl ? (parseInt(extEl.getAttribute('cx'), 10) || 0) : 0;
           var cy = extEl ? (parseInt(extEl.getAttribute('cy'), 10) || 0) : 0;
+          var toC = null, toDx = null, toR = null, toDy = null;
+          if (!(cx > 0 && cy > 0)) {
+            var to = childByName(nodes[k], 'to');
+            if (!to) continue;
+            toC = parseInt(childByName(to, 'col') && childByName(to, 'col').textContent, 10) || 0;
+            toDx = parseInt(childByName(to, 'colOff') && childByName(to, 'colOff').textContent, 10) || 0;
+            toR = parseInt(childByName(to, 'row') && childByName(to, 'row').textContent, 10) || 0;
+            toDy = parseInt(childByName(to, 'rowOff') && childByName(to, 'rowOff').textContent, 10) || 0;
+          }
           var innerNodes = nodes[k].getElementsByTagName('*'), blip = null, j;
           for (j = 0; j < innerNodes.length; j++) if ((innerNodes[j].localName || '') === 'blip') { blip = innerNodes[j]; break; }
-          if (!blip || cx <= 0 || cy <= 0) continue;
+          if (!blip) continue;
           var embed = blip.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'embed') || blip.getAttribute('r:embed');
           if (!embed || !drm[embed]) continue;
           var media = resolvePart(dbase, drm[embed].target);
@@ -937,7 +954,7 @@
           var u = (me.content instanceof Uint8Array) ? me.content : new Uint8Array(me.content);
           var ext2 = (media.split('.').pop() || 'png').toLowerCase();
           var mime = (ext2 === 'jpg' || ext2 === 'jpeg') ? 'image/jpeg' : ('image/' + ext2);
-          items.push({ r: row, c: col, dx: colOff, dy: rowOff, cx: cx, cy: cy, dataUrl: 'data:' + mime + ';base64,' + bytesToB64(u) });
+          items.push({ r: row, c: col, dx: colOff, dy: rowOff, cx: cx, cy: cy, toC: toC, toDx: toDx, toR: toR, toDy: toDy, dataUrl: 'data:' + mime + ';base64,' + bytesToB64(u) });
         }
         if (items.length) out.push({ idx: idx, items: items });
       });
@@ -965,7 +982,13 @@
           g.items.forEach(function (it) {
             var x0 = nb.colStart(it.c), y0 = nb.rowStart(it.r);
             var left = Math.round(x0 + it.dx / NOTE_EMU), top = Math.round(y0 + it.dy / NOTE_EMU);
-            var w = Math.max(1, Math.round(it.cx / NOTE_EMU)), h = Math.max(1, Math.round(it.cy / NOTE_EMU));
+            var cx = it.cx, cy = it.cy;
+            if (!(cx > 0 && cy > 0) && it.toC != null) {
+              // twoCellAnchor：用起止锚点像素差算宽高
+              cx = Math.max(1, Math.round((nb.colStart(it.toC) + it.toDx / NOTE_EMU - (x0 + it.dx / NOTE_EMU)) * NOTE_EMU));
+              cy = Math.max(1, Math.round((nb.rowStart(it.toR) + it.toDy / NOTE_EMU - (y0 + it.dy / NOTE_EMU)) * NOTE_EMU));
+            }
+            var w = Math.max(1, Math.round((cx || 0) / NOTE_EMU)), h = Math.max(1, Math.round((cy || 0) / NOTE_EMU));
             var tr = it.r, tc = it.c;
             // 一个格只能挂一个 ps：同格多张图时顺延挂到右侧格（位置仍按绝对像素放）
             while (fd[tr] && fd[tr][tc] && fd[tr][tc].ps && fd[tr][tc].ps.img) tc++;
@@ -1079,8 +1102,8 @@
 
   function colWidthPx(col) {
     if (!col) return 0;
-    if (typeof col.wch === 'number' && col.wch > 0) return Math.round(col.wch * 7) + 5;
     if (typeof col.wpx === 'number' && col.wpx > 0) return Math.round(col.wpx);
+    if (typeof col.wch === 'number' && col.wch > 0) return Math.round(col.wch * 7) + 5;
     if (typeof col.width === 'number' && col.width > 0) return Math.round(col.width * 7) + 5;
     return 0;
   }
@@ -1273,6 +1296,7 @@
         var v = cd[i] && cd[i].v;
         if (!v) continue;
         if (v.f) return true;
+        if (v.ps && v.ps.img) return true;
         if (v.v !== undefined && v.v !== null && v.v !== '') return true;
       }
       var cfg = sheets[0].config || {};
