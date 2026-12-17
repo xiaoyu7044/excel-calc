@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v4.5</title>
+<title>Excel 计算器 v4.6</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -211,7 +211,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v4.5">计算表格</span>
+  <span id="title" title="Excel 计算器 v4.6">计算表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -1938,19 +1938,11 @@
       switchCat(ci, f, t);
       try { valEl.focus(); valEl.select(); } catch (e) {}
     }
-    // 生成写进单元格的换算公式：源值取换算框里的数，结果包一层 ROUND(...,6)
-    function convertFormula(x, from, to) {
-      var c = cat();
+    // 填入单元格的是「输入 + 结果」的完整记录：如 10 m = 10000 mm，方便回头看懂这一格是怎么来的
+    function fillText(x, from, to) {
       var xs = String(Number(x.toPrecision(15)));
-      if (c.affine) {
-        if (from === to) return '=ROUND(' + xs + ',6)';
-        var ce = from === '°F' ? '(' + xs + '-32)*5/9' : from === 'K' ? '(' + xs + '-273.15)' : xs;
-        var we = to === '°F' ? '(' + ce + ')*9/5+32' : to === 'K' ? '(' + ce + ')+273.15' : ce;
-        return '=ROUND(' + we + ',6)';
-      }
-      if (from === to) return '=ROUND(' + xs + ',6)';
-      var ratio = unitFactor(c, from) / unitFactor(c, to);
-      return '=ROUND(' + xs + '*' + String(ratio) + ',6)';
+      var out = String(Number(curOut.toFixed(6)));
+      return xs + ' ' + from + ' = ' + out + ' ' + to;
     }
     function fillCell() {
       var to = toSel.value, from = fromSel.value;
@@ -1959,11 +1951,9 @@
       if (x === null) { status('没有可填入的数值', true); return; }
       var sel = rcGetSel();
       if (!sel) { status('请先选中一个单元格', true); return; }
-      var r = sel.r0, col = sel.c0, fml;
+      var r = sel.r0, col = sel.c0;
       try {
-        fml = convertFormula(x, from, to);
-        luckysheet.setCellValue(r, col, fml);
-        luckysheet.setCellValue(r, col + 1, to);   // 单位文字写在结果格右邻格（数字后面）
+        luckysheet.setCellValue(r, col, fillText(x, from, to));
         save();
       } catch (e) { status('填入失败：' + (e && e.message ? e.message : e), true); return; }
       closeDialog();

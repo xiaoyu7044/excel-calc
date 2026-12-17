@@ -2041,7 +2041,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.5");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.6");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
