@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v4.3</title>
+<title>Excel 计算器 v4.4</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -113,7 +113,8 @@
   .calc-rc-btn:hover { background: #e8f1fb; border-color: #1d6bb8; color: #14508f; }
   .calc-rc-btn:active { background: #d7e7f8; }
   .calc-rc-btn.on { background: #1d6bb8; border-color: #1d6bb8; color: #fff; }
-  #calc-rc-fmt { display: flex; gap: 4px; padding: 0 8px 6px; box-sizing: border-box; }
+  #calc-rc-fmt, #calc-rc-flt { display: flex; gap: 4px; padding: 0 8px 6px; box-sizing: border-box; }
+  #calc-rc-flt .calc-rc-btn { flex: 1; }
   #calc-rc-pal { display: flex; flex-wrap: wrap; gap: 3px; padding: 0 8px 6px; box-sizing: border-box; width: 200px; }
   .calc-rc-sw { width: 20px; height: 20px; padding: 0; border: 1px solid #b8c4d0; border-radius: 3px; cursor: pointer; box-sizing: border-box; }
   .calc-rc-sw:hover { outline: 2px solid #1d6bb8; }
@@ -210,7 +211,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v4.3">计算表格</span>
+  <span id="title" title="Excel 计算器 v4.4">计算表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -572,11 +573,22 @@
       return !!(k && k.r === sel.r0 && k.c === sel.c0 && k.rs === (sel.r1 - sel.r0 + 1) && k.cs === (sel.c1 - sel.c0 + 1));
     } catch (e) { return false; }
   }
+  function rcHasFilter() {
+    try {
+      var sh = luckysheet.getSheet();
+      return !!(sh.filter && Object.keys(sh.filter).length) ||
+             !!(sh.config && sh.config.rowhidden && Object.keys(sh.config.rowhidden).length);
+    } catch (e) { return false; }
+  }
   function updateRcMergeLabel() {
     var b = document.getElementById('calc-rc-merge');
     var sel = rcGetSel();
-    if (!b || !sel) return;
-    b.textContent = rcIsMerged(sel) ? '取消合并' : '合并';
+    if (b && sel) { var lab = rcIsMerged(sel) ? '取消合并' : '合并'; if (b.textContent !== lab) b.textContent = lab; }
+    var fr = document.getElementById('calc-rc-flt');
+    if (fr) fr.style.display = rcHasFilter() ? 'flex' : 'none';
+    // 筛选菜单的「取 消」只是关菜单，改叫「关 闭」，避免被当成取消筛选
+    var c = document.getElementById('luckysheet-filter-cancel');
+    if (c && c.textContent !== '关 闭') c.textContent = '关 闭';
   }
   function installRightClickMenu() {
     var menu = document.getElementById('luckysheet-rightclick-menu');
@@ -619,6 +631,24 @@
       return '<button type="button" class="calc-rc-sw luckysheet-mousedown-cancel" data-c="' + c + '" style="background:' + c + '" title="' + c + '"></button>';
     }).join('') + '<button type="button" class="calc-rc-sw calc-rc-sw-none luckysheet-mousedown-cancel" data-c="" title="无填充 / 默认字色">×</button>';
     menu.insertBefore(pal, fmt.nextSibling);
+    // 筛选生效时多一行「取消筛选」
+    var fltRow = document.createElement('div');
+    fltRow.id = 'calc-rc-flt';
+    fltRow.className = 'luckysheet-mousedown-cancel';
+    fltRow.style.display = 'none';
+    fltRow.innerHTML = '<button type="button" id="calc-rc-clearfilter" class="calc-rc-btn luckysheet-mousedown-cancel">取消筛选</button>';
+    menu.insertBefore(fltRow, pal.nextSibling);
+    fltRow.addEventListener('click', function (e) {
+      if (!(e.target && e.target.closest && e.target.closest('button'))) return;
+      e.preventDefault(); e.stopPropagation();
+      try {
+        var c = document.getElementById('luckysheet-filter-initial');
+        if (c) c.click();
+        setMode(null); menu.style.display = 'none';
+        save();
+        if (rcHasFilter()) setStatus('取消筛选失败', true); else setStatus('已取消筛选');
+      } catch (err) { setStatus('取消筛选失败：' + (err && err.message ? err.message : err), true); }
+    });
     var mode = null;
     function setMode(m) {
       if (mode === m) { mode = null; pal.style.display = 'none'; } else { mode = m; pal.style.display = 'flex'; }
@@ -710,6 +740,7 @@
   if (typeof MutationObserver !== 'undefined' && document.body) {
     new MutationObserver(function () {
       if (!document.getElementById('calc-rc-quick')) installRightClickMenu();
+      updateRcMergeLabel();
       noteFixBoxes();
     }).observe(document.body, { childList: true, subtree: true });
   }
