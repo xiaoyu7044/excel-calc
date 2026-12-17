@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器</title>
+<title>Excel 计算器 v4.2</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -204,7 +204,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title">计算表格</span>
+  <span id="title" title="Excel 计算器 v4.2">计算表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -584,6 +584,49 @@
       }
     });
   }
+  /* ---------- 筛选修正 ----------
+   * 1) 右键「筛选选区」：Luckysheet 会把选区扩到整块数据，并顺手把滚动条滚到末行
+   *    （hc("down","range") → fc() 末尾自动 scrollTop 到选区底边），用户看到的就是"跳到最后一个单元格"。
+   *    这里记下点击前的滚动位置，原生逻辑跑完再滚回来，选区仍然保留。
+   * 2) 点筛选漏斗（单元格右上角那个下拉）时，不要改动当前选区。 */
+  var filterFixInstalled = false;
+  function installFilterFix() {
+    if (filterFixInstalled) return;
+    filterFixInstalled = true;
+    document.addEventListener('click', function (e) {
+      var t = e.target && e.target.closest ? e.target.closest('#luckysheet-rightclick-menu .luckysheet-cols-menuitem') : null;
+      if (!t || !/筛选选区/.test(t.innerText || '')) return;
+      var main = document.getElementById('luckysheet-cell-main');
+      var sy = document.getElementById('luckysheet-scrollbar-y');
+      var sx = document.getElementById('luckysheet-scrollbar-x');
+      if (!main) return;
+      var st = main.scrollTop, sl = main.scrollLeft;
+      var stY = sy ? sy.scrollTop : 0, stX = sx ? sx.scrollLeft : 0;
+      var restore = function () {
+        if (main.scrollTop !== st) main.scrollTop = st;
+        if (main.scrollLeft !== sl) main.scrollLeft = sl;
+        if (sy && sy.scrollTop !== stY) sy.scrollTop = stY;
+        if (sx && sx.scrollLeft !== stX) sx.scrollLeft = stX;
+      };
+      setTimeout(restore, 0);
+      setTimeout(restore, 80);
+    }, true);
+    var keepSel = null;
+    document.addEventListener('mousedown', function (e) {
+      var t = e.target && e.target.closest ? e.target.closest('.luckysheet-filter-options') : null;
+      if (!t) return;
+      try { keepSel = JSON.parse(JSON.stringify(luckysheet.getluckysheet_select_save())); } catch (err) { keepSel = null; }
+    }, true);
+    document.addEventListener('click', function (e) {
+      var t = e.target && e.target.closest ? e.target.closest('.luckysheet-filter-options') : null;
+      if (!t || !keepSel) return;
+      var s = keepSel; keepSel = null;
+      setTimeout(function () {
+        try { if (window.luckysheet && luckysheet.setRangeShow) luckysheet.setRangeShow(s); } catch (err) {}
+      }, 0);
+    }, true);
+  }
+
   if (typeof MutationObserver !== 'undefined' && document.body) {
     new MutationObserver(function () {
       if (!document.getElementById('calc-rc-quick')) installRightClickMenu();
@@ -633,6 +676,7 @@
       }
     });
     installRightClickMenu();
+    installFilterFix();
   }
 
   /* ---------- 导出 .xlsx ---------- */
@@ -1752,10 +1796,11 @@
         var v = luckysheet.getCellValue(sel.r0, sel.c0);
         if (typeof v === 'number' && isFinite(v)) prefill = v;
         else if (typeof v === 'string') { var pv = parseVal(v); if (pv !== null) prefill = pv; }
-        var nb = [sel.c1 + 1, sel.c0 - 1];
+        // 单位文字可能在右侧/左侧（横排），也可能在下方/上方（竖排，如 1 / m / 100 / cm）
+        var nb = [[sel.r0, sel.c1 + 1], [sel.r0, sel.c0 - 1], [sel.r1 + 1, sel.c0], [sel.r0 - 1, sel.c0]];
         for (var i = 0; i < nb.length && !hint; i++) {
           var sv = null;
-          try { sv = luckysheet.getCellValue(sel.r0, nb[i]); } catch (e2) {}
+          try { sv = luckysheet.getCellValue(nb[i][0], nb[i][1]); } catch (e2) {}
           if (typeof sv === 'string' || typeof sv === 'number') hint = findUnit(String(sv));
         }
       }
@@ -1773,14 +1818,32 @@
       switchCat(ci, f, t);
       try { valEl.focus(); valEl.select(); } catch (e) {}
     }
+    // 生成写进单元格的换算公式：源值取换算框里的数，结果包一层 ROUND(...,6)
+    function convertFormula(x, from, to) {
+      var c = cat();
+      var xs = String(Number(x.toPrecision(15)));
+      if (c.affine) {
+        if (from === to) return '=ROUND(' + xs + ',6)';
+        var ce = from === '°F' ? '(' + xs + '-32)*5/9' : from === 'K' ? '(' + xs + '-273.15)' : xs;
+        var we = to === '°F' ? '(' + ce + ')*9/5+32' : to === 'K' ? '(' + ce + ')+273.15' : ce;
+        return '=ROUND(' + we + ',6)';
+      }
+      if (from === to) return '=ROUND(' + xs + ',6)';
+      var ratio = unitFactor(c, from) / unitFactor(c, to);
+      return '=ROUND(' + xs + '*' + String(ratio) + ',6)';
+    }
     function fillCell() {
-      var c = cat(), to = toSel.value;
+      var to = toSel.value, from = fromSel.value;
       if (curOut === null) { status('没有可填入的数值', true); return; }
+      var x = parseVal(valEl.value);
+      if (x === null) { status('没有可填入的数值', true); return; }
       var sel = rcGetSel();
       if (!sel) { status('请先选中一个单元格', true); return; }
-      var v = Number(curOut.toPrecision(12));
+      var r = sel.r0, col = sel.c0, fml;
       try {
-        luckysheet.setCellValue(sel.r0, sel.c0, v);
+        fml = convertFormula(x, from, to);
+        luckysheet.setCellValue(r, col, fml);
+        luckysheet.setCellValue(r + 1, col, to);   // 单位文字写在结果格正下方（竖排）
         save();
       } catch (e) { status('填入失败：' + (e && e.message ? e.message : e), true); return; }
       closeDialog();
