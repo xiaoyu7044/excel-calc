@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v4.4</title>
+<title>Excel 计算器 v4.5</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -211,7 +211,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v4.4">计算表格</span>
+  <span id="title" title="Excel 计算器 v4.5">计算表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -576,8 +576,17 @@
   function rcHasFilter() {
     try {
       var sh = luckysheet.getSheet();
-      return !!(sh.filter && Object.keys(sh.filter).length) ||
-             !!(sh.config && sh.config.rowhidden && Object.keys(sh.config.rowhidden).length);
+      if (sh.filter && Object.keys(sh.filter).length) return true;
+      if (sh.config && sh.config.rowhidden && Object.keys(sh.config.rowhidden).length) return true;
+      if (sh.config && sh.config.colhidden && Object.keys(sh.config.colhidden).length) return true;
+      // 筛选已打开（表头出现漏斗/筛选箭头）或隐藏行存在：getSheet() 读不到 filter，
+      // 直接看页面上的筛选箭头，只要筛选处于开启状态就给出「取消筛选」入口
+      if (document.querySelector('.luckysheet-filter-options')) return true;
+      var lf = luckysheet.getLuckysheetfile ? luckysheet.getLuckysheetfile() : null;
+      if (lf) for (var i = 0; i < lf.length; i++) {
+        if (lf[i] && lf[i].filter && Object.keys(lf[i].filter).length) return true;
+      }
+      return false;
     } catch (e) { return false; }
   }
   function updateRcMergeLabel() {

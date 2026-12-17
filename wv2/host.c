@@ -33,12 +33,11 @@
 #include "WebView2.h"
 
 /* ---------------- 常量 ---------------- */
-#define BAR_H 40
+#define BAR_H 34
 #define POP_W 460
 #define POP_H 560
 #define IDLE_RELEASE_MS (5 * 60 * 1000)
 #define IDC_BAR_EDIT 101
-#define IDC_BAR_RESULT 102
 
 #define IDM_TOGGLE 3001
 #define IDM_AUTOSTART 3003
@@ -69,17 +68,16 @@ typedef struct {
 static Theme g_theme;
 static HBRUSH g_br_bar, g_br_edit;
 
-/* 底边栏各区域宽度（96dpi） */
-#define GRIP_W 14      /* 左侧拖动点：按住可把底栏拖到任意屏幕 */
-#define TBL_W 32
+/* 底边栏各区域尺寸（96dpi） */
+#define FIELD_H 30     /* 输入框（视觉）高度；窗口高度仍与任务栏条带对齐 */
+#define EDIT_H 22      /* 原生 EDIT 控件高度 */
 #define RES_W 100
-#define COPY_W 56
-#define MENU_W 34
-#define BAR_W 560      /* 嵌入/覆盖任务栏时的逻辑宽度 */
-#define MIN_BAR_W 280  /* 再窄就让位改走 AppBar，避免各区块叠在一起 */
+#define COPY_W 48
+#define BAR_W 500      /* 嵌入/覆盖任务栏时的逻辑宽度 */
+#define MIN_BAR_W 260  /* 再窄就让位改走 AppBar，避免各区块叠在一起 */
 #define EDIT_MIN_W 60  /* 输入框最小宽（极限情况） */
-#define EDIT_KEEP_W 160 /* 变窄时先压结果区，保住输入框至少这么宽 */
-#define RES_MIN_W 60   /* 结果区最小宽 */
+#define EDIT_KEEP_W 150 /* 变窄时先压结果区，保住输入框至少这么宽 */
+#define RES_MIN_W 56   /* 结果区最小宽 */
 #define UI_FONT_PX 15  /* 底栏文字/输入框字号（96dpi） */
 #define CFG_KEY L"Software\\ExcelCalc"
 
@@ -87,7 +85,7 @@ static HBRUSH g_br_bar, g_br_edit;
 static HINSTANCE g_hinst;
 static HWND g_app; /* 隐藏的常驻消息窗（托盘/定时器/任务栏重建消息都挂在它上面） */
 static HWND g_bar, g_panel;
-static HWND g_edit, g_result;
+static HWND g_edit;               /* 底栏只有一个原生 EDIT，结果和按钮都是自绘 */
 static WNDPROC g_edit_old;
 static int g_dpi = 96;
 static int g_embedded = 0;         /* 1 = 已嵌进任务栏 */
@@ -100,9 +98,10 @@ static DWORD g_copied_tick = 0;
 static UINT g_taskbar_created = 0;
 static NOTIFYICONDATAW g_nid;
 static wchar_t g_last_result[96] = L"";
+static wchar_t g_result_text[96] = L""; /* 自绘的结果文字（含「= 错误」） */
 static wchar_t g_page[MAX_PATH * 2];
 static wchar_t g_page_url[MAX_PATH * 6];
-static int g_hover = 0;             /* 0 无 / 1 表格 / 2 复制 / 3 菜单 */
+static int g_hover = 0;             /* 0 无 / 2 复制 / 4 可拖动区 */
 static int g_tracking = 0;          /* TrackMouseEvent 已注册 */
 static wchar_t *g_pend_b64 = NULL;  /* 待保存的 xlsx base64（由页面消息排队到消息循环里处理） */
 static wchar_t g_pend_name[128] = L"";
@@ -110,8 +109,7 @@ static int g_timer_div = 0;
 static int g_sync_dirty = 0;   /* 底栏输入有未推给表格的内容 */
 static int g_sync_timer_on = 0;
 static HFONT g_font_ui = NULL;      /* 底栏统一字体（随 DPI 重建） */
-static int g_hit_grip = 0;
-static int g_drag_pending = 0;      /* 按住拖动点，尚未移动 */
+static int g_drag_pending = 0;      /* 按住底栏（非输入框处），尚未移动 */
 static int g_drag_active = 0;       /* 正在拖动底栏 */
 static POINT g_drag_off;            /* 光标相对底栏左上角的偏移 */
 static POINT g_drag_start;
@@ -139,6 +137,7 @@ static void panel_place(void);
 static void appbar_dock(HWND hwnd);
 static void bar_open(void);
 static void bar_close(void);
+static HWND taskbar_for_monitor(HMONITOR mon);
 void tray_add(void);
 
 static int DP(int v) { return MulDiv(v, g_dpi, 96); }
@@ -240,15 +239,92 @@ static void theme_push_page(void) {
     webview_exec(js);
 }
 
+/* 采样到的任务栏左右两端实际底色（0xFFFFFFFF = 未采到） */
+static COLORREF g_tb_l = 0, g_tb_r = 0;
+static int g_tb_valid = 0;
+
+static COLORREF mix_color(COLORREF base, COLORREF other, int pct) {
+    int r = GetRValue(base) + (GetRValue(other) - GetRValue(base)) * pct / 100;
+    int g = GetGValue(base) + (GetGValue(other) - GetGValue(base)) * pct / 100;
+    int b = GetBValue(base) + (GetBValue(other) - GetBValue(base)) * pct / 100;
+    if (r < 0) r = 0; if (r > 255) r = 255;
+    if (g < 0) g = 0; if (g > 255) g = 255;
+    if (b < 0) b = 0; if (b > 255) b = 255;
+    return RGB(r, g, b);
+}
+
+/* 由任务栏实际底色派生整条底栏的配色：深浅/文字/描边/悬停都跟着走，不再写死白底或黑底 */
+static void bar_colors_from_taskbar(COLORREF l, COLORREF r) {
+    COLORREF bg = RGB((GetRValue(l) + GetRValue(r)) / 2,
+                      (GetGValue(l) + GetGValue(r)) / 2,
+                      (GetBValue(l) + GetBValue(r)) / 2);
+    int lum = color_lum(bg);
+    COLORREF white = RGB(255, 255, 255);
+    g_theme.bar = bg;
+    g_theme.dark = lum < 128;
+    g_theme.text = g_theme.dark ? RGB(244, 244, 244) : RGB(20, 20, 20);
+    g_theme.muted = mix_color(g_theme.text, bg, 55);
+    g_theme.hover = mix_color(bg, g_theme.text, 12);
+    g_theme.edit_bg = g_theme.dark ? mix_color(bg, white, 7) : mix_color(bg, white, 70);
+    g_theme.edit_border = mix_color(g_theme.edit_bg, g_theme.text, 16);
+    g_theme.border = g_theme.edit_border;
+    g_theme.ok = g_theme.dark ? RGB(108, 203, 95) : RGB(16, 124, 16);
+    g_theme.panel_bg = g_theme.dark ? RGB(32, 32, 32) : RGB(243, 243, 243);
+    g_theme.panel_border = g_theme.dark ? RGB(72, 72, 72) : RGB(200, 200, 200);
+}
+
+/* 抓屏取任务栏底色：在底栏窗口左右两侧各几个点、靠任务栏上下边缘取像素（避开居中图标），
+ * 取不到（全屏/隐藏/拖动中）返回 0，配色退回系统主题默认值。 */
+static int taskbar_sample_colors(COLORREF *out_l, COLORREF *out_r) {
+    if (!g_bar || g_drag_active || !(g_overlay || g_embedded)) return 0;
+    HWND tb = g_taskbar ? g_taskbar : taskbar_for_monitor(g_target_mon);
+    if (!tb || !IsWindowVisible(tb)) return 0;
+    RECT tr, br;
+    if (!GetWindowRect(tb, &tr) || !GetWindowRect(g_bar, &br)) return 0;
+    if (br.right <= br.left || tr.bottom - tr.top < 16) return 0;
+    HDC sdc = GetDC(NULL);
+    if (!sdc) return 0;
+    int ys[2] = { tr.top + 4, tr.bottom - 4 };
+    int xl[2] = { br.left - 3, br.left - 7 };
+    int xr[2] = { br.right + 3, br.right + 7 };
+    long lr = 0, lg = 0, lb = 0, rr = 0, rg = 0, rb = 0;
+    int nl = 0, nr = 0, i, j;
+    for (i = 0; i < 2; i++) {
+        for (j = 0; j < 2; j++) {
+            if (xl[i] >= tr.left + 1 && xl[i] < br.left) {
+                COLORREF c = GetPixel(sdc, xl[i], ys[j]);
+                if (c != CLR_INVALID) { lr += GetRValue(c); lg += GetGValue(c); lb += GetBValue(c); nl++; }
+            }
+            if (xr[i] <= tr.right - 2 && xr[i] >= br.right) {
+                COLORREF c = GetPixel(sdc, xr[i], ys[j]);
+                if (c != CLR_INVALID) { rr += GetRValue(c); rg += GetGValue(c); rb += GetBValue(c); nr++; }
+            }
+        }
+    }
+    ReleaseDC(NULL, sdc);
+    if (nl < 2 && nr < 2) return 0;
+    COLORREF l = nl ? RGB(lr / nl, lg / nl, lb / nl) : RGB(rr / nr, rg / nr, rb / nr);
+    COLORREF r = nr ? RGB(rr / nr, rg / nr, rb / nr) : l;
+    *out_l = l;
+    *out_r = r;
+    return 1;
+}
+
 static int theme_refresh(void) {
     Theme old = g_theme;
     theme_load();
+    COLORREF l, r;
+    g_tb_valid = taskbar_sample_colors(&l, &r);
+    if (g_tb_valid) {
+        g_tb_l = l;
+        g_tb_r = r;
+        bar_colors_from_taskbar(l, r);
+    }
     if (memcmp(&old, &g_theme, sizeof(Theme)) == 0) return 0;
     brushes_update();
     if (g_bar) {
         InvalidateRect(g_bar, NULL, TRUE);
         if (g_edit) InvalidateRect(g_edit, NULL, TRUE);
-        if (g_result) InvalidateRect(g_result, NULL, TRUE);
     }
     if (g_panel) InvalidateRect(g_panel, NULL, TRUE);
     theme_push_page();
@@ -994,7 +1070,6 @@ static void ui_fonts_update(void) {
     g_font_ui = CreateFontW(-DP(UI_FONT_PX), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                             0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei");
     if (g_edit) SendMessageW(g_edit, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
-    if (g_result) SendMessageW(g_result, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
     if (g_bar) InvalidateRect(g_bar, NULL, FALSE);
 }
 
@@ -1089,55 +1164,79 @@ static HWND taskbar_for_monitor(HMONITOR mon) {
 }
 
 /* ==================== 底边栏（AppBar） ==================== */
-/* 宽度不够时优先保输入框（至少 EDIT_MIN_W），把结果区压窄；两处尺寸都由这里算，绘制/布局/点击共用 */
-static void bar_geom(int w, int *tbl_x, int *edit_x, int *edit_w, int *res_x, int *res_w) {
-    *tbl_x = DP(4) + DP(GRIP_W) + DP(2);
-    *edit_x = *tbl_x + DP(TBL_W) + DP(4);
-    int copy_x = w - DP(MENU_W) - DP(COPY_W);
-    int rw = DP(RES_W);
-    int ew = copy_x - DP(4) - rw - DP(6) - *edit_x;
-    if (ew < DP(EDIT_KEEP_W)) {
-        /* 先压结果区，保住输入框；结果区压到下限后再让输入框缩小 */
-        rw -= DP(EDIT_KEEP_W) - ew;
-        if (rw < DP(RES_MIN_W)) rw = DP(RES_MIN_W);
-        ew = copy_x - DP(4) - rw - DP(6) - *edit_x;
-        if (ew < 0) ew = 0;
+/* 输入框/结果/复制按钮的几何：绘制、布局、点击、悬停共用一份。
+ * 无结果时结果区收起、无结果时复制按钮不占位，输入框自动加宽。 */
+typedef struct {
+    int fl, fr, ft, fb;       /* 输入框（圆角细描边）外框 */
+    int edit_x, edit_w;
+    int res_x, res_w;
+    int copy_x, copy_w;
+    int has_res, has_copy;
+} BarGeom;
+
+static void bar_geom(int w, int h, BarGeom *g) {
+    memset(g, 0, sizeof(*g));
+    g->has_res = g_result_text[0] != 0;
+    g->has_copy = g_last_result[0] != 0;
+    int pad = DP(6);
+    g->ft = (h - DP(FIELD_H)) / 2;
+    if (g->ft < 0) g->ft = 0;
+    g->fb = g->ft + DP(FIELD_H);
+    g->fl = pad;
+    g->copy_w = DP(COPY_W);
+    g->fr = w - pad - (g->has_copy ? g->copy_w + DP(3) : 0);
+    g->copy_x = g->fr + DP(3);
+
+    int inner_l = g->fl + DP(8), inner_r = g->fr - DP(8);
+    int avail = inner_r - inner_l;
+    if (avail < DP(EDIT_MIN_W)) avail = DP(EDIT_MIN_W);
+    if (g->has_res) {
+        int rw = DP(RES_W);
+        int ew = avail - rw - DP(6);
+        if (ew < DP(EDIT_KEEP_W)) {
+            /* 先压结果区，保住输入框 */
+            rw = avail - DP(EDIT_KEEP_W) - DP(6);
+            if (rw < DP(RES_MIN_W)) rw = DP(RES_MIN_W);
+            if (rw > avail * 6 / 10) rw = avail * 6 / 10;
+            ew = avail - rw - DP(6);
+            if (ew < 0) ew = 0;
+        }
+        g->res_w = rw;
+        g->res_x = inner_r - rw;
+        g->edit_x = inner_l;
+        g->edit_w = ew;
+    } else {
+        g->res_w = 0;
+        g->res_x = inner_r;
+        g->edit_x = inner_l;
+        g->edit_w = avail;
     }
-    *res_w = rw;
-    *res_x = copy_x - DP(4) - rw;
-    *edit_w = ew;
 }
 
-/* 悬停命中：1=表格 2=复制 3=菜单 0=其它 */
-static int bar_hit_button(int w, int x) {
-    if (x >= DP(4) && x < DP(4) + DP(GRIP_W)) return 4;
-    if (x >= w - DP(MENU_W)) return 3;
-    if (x >= w - DP(MENU_W) - DP(COPY_W)) return 2;
-    int tbl_x = DP(4) + DP(GRIP_W) + DP(2);
-    if (x >= tbl_x && x < tbl_x + DP(TBL_W)) return 1;
-    return 0;
+/* 悬停命中：2=复制按钮；其余（输入框以外露出的底栏区域）都是可拖动区 */
+static int bar_hit_button(const BarGeom *g, int x, int y) {
+    if (g->has_copy && x >= g->copy_x && x < g->copy_x + g->copy_w && y >= g->ft && y < g->fb) return 2;
+    return 4;
 }
 
 static void bar_layout(void) {
-    if (!g_bar || !g_edit || !g_result) return;
+    if (!g_bar || !g_edit) return;
     RECT rc;
     GetClientRect(g_bar, &rc);
-    int w = rc.right, h = rc.bottom;
-    int tbl_x, edit_x, edit_w, res_x, res_w;
-    bar_geom(w, &tbl_x, &edit_x, &edit_w, &res_x, &res_w);
-    MoveWindow(g_edit, edit_x, DP(7), edit_w, h - DP(14), TRUE);
-    MoveWindow(g_result, res_x, DP(8), res_w, h - DP(16), TRUE);
+    BarGeom g;
+    bar_geom(rc.right, rc.bottom, &g);
+    MoveWindow(g_edit, g.edit_x, g.ft + (DP(FIELD_H) - DP(EDIT_H)) / 2, g.edit_w, DP(EDIT_H), TRUE);
     /* 子窗口一移动，父窗口空出来的区域不会自动重绘，必须整条作废重画，否则留下旧位置残影 */
     InvalidateRect(g_bar, NULL, TRUE);
 }
 
-/* 覆盖任务栏时做 Win11 任务栏同款圆角（嵌进任务栏时保持直角条带） */
+/* 覆盖任务栏时给窗口做个柔和的小圆角（背景色与任务栏一致，只削掉四角） */
 static void bar_round_region(void) {
     if (!g_bar) return;
     RECT rc;
     GetClientRect(g_bar, &rc);
     if (g_overlay && rc.right > 0 && rc.bottom > 0) {
-        int r = DP(16);
+        int r = DP(10);
         HRGN rgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, r, r);
         if (rgn) SetWindowRgn(g_bar, rgn, TRUE);
     } else {
@@ -1310,6 +1409,8 @@ static void overlay_update(void) {
                          want.right - want.left, want.bottom - want.top,
                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
             bar_round_region();
+            /* 位置/宽度变了：重画并重新采样任务栏底色 */
+            theme_refresh();
             /* 任务栏/通知区宽度变了就会改条宽：整条连子窗口一起重画，清掉旧尺寸的残影 */
             RedrawWindow(g_bar, NULL, NULL,
                          RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
@@ -1348,6 +1449,7 @@ static void bar_attach(void) {
     if (tb) {
         if (!taskbar_is_xaml(tb) && taskbar_try_embed(g_bar, tb)) {
             bar_round_region();
+            theme_refresh(); /* 就位后采样任务栏实际底色 */
             return;
         }
         RECT want;
@@ -1358,6 +1460,7 @@ static void bar_attach(void) {
                          want.right - want.left, want.bottom - want.top,
                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
             bar_round_region();
+            theme_refresh(); /* 就位后采样任务栏实际底色 */
             return;
         }
     }
@@ -1370,6 +1473,7 @@ static void bar_attach(void) {
     SHAppBarMessage(ABM_NEW, &abd);
     g_appbar_registered = 1;
     appbar_dock(g_bar);
+    theme_refresh();
 }
 
 /* ---- 拖动换屏：按住左侧拖动点，拖到哪块屏就挂到那块屏的任务栏 ---- */
@@ -1433,7 +1537,6 @@ static void bar_close(void) {
     HWND b = g_bar;
     g_bar = NULL;
     g_edit = NULL;
-    g_result = NULL;
     g_embedded = 0;
     g_overlay = 0;
     g_taskbar = NULL;
@@ -1457,26 +1560,32 @@ static void do_copy(void) {
     InvalidateRect(g_bar, NULL, FALSE);
 }
 
+static void result_set(const wchar_t *t) {
+    wcsncpy(g_result_text, t ? t : L"", 95);
+    g_result_text[95] = 0;
+    bar_layout(); /* 结果出现/消失会改变复制按钮与输入框宽度 */
+}
+
 static void do_eval(void) {
-    if (!g_edit || !g_result) return;
+    if (!g_edit) return;
     wchar_t in[512];
     GetWindowTextW(g_edit, in, 512);
     if (!in[0]) {
         g_last_result[0] = 0;
-        SetWindowTextW(g_result, L"");
+        result_set(L"");
         return;
     }
     double v;
     if (eval_expression(in, &v)) {
         wchar_t out[96];
         swprintf(out, 96, L"= %.10g", v);
-        SetWindowTextW(g_result, out);
         swprintf(g_last_result, 96, L"%.10g", v);
+        result_set(out);   /* 先定复制按钮显隐（bar_layout），再复制高亮 */
         do_copy(); /* 回车即复制结果 */
         SendMessageW(g_edit, EM_SETSEL, 0, -1); /* 选中算式，直接输入下一个数即替换 */
     } else {
         g_last_result[0] = 0;
-        SetWindowTextW(g_result, L"= \u9519\u8bef");
+        result_set(L"= \u9519\u8bef");
     }
 }
 
@@ -1484,6 +1593,7 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_KEYDOWN && wp == VK_RETURN) { do_eval(); return 0; }
     if (msg == WM_KEYDOWN && wp == VK_ESCAPE) { hide_panel(); return 0; }
     if (msg == WM_CHAR && (wp == L'\r' || wp == L'\n' || wp == 27)) return 0;
+    if (msg == WM_CONTEXTMENU) { show_menu(); return 0; } /* 输入框上右键也弹底栏菜单 */
     return CallWindowProcW(g_edit_old, h, msg, wp, lp);
 }
 
@@ -1499,95 +1609,65 @@ static void fill_round(HDC dc, RECT *r, COLORREF fill, int radius, int border, C
     DeleteObject(br);
 }
 
-static void bar_paint(HDC dc, int w, int h) {
+/* 底栏背景：与任务栏实际底色一致的横向渐变（采不到时退回系统主题底色），不再画独立卡片 */
+static void bar_fill_bg(HDC dc, int w, int h) {
+    if (g_tb_valid) {
+        TRIVERTEX v[2];
+        memset(v, 0, sizeof(v));
+        v[0].x = 0; v[0].y = 0;
+        v[0].Red = (COLOR16)(GetRValue(g_tb_l) << 8);
+        v[0].Green = (COLOR16)(GetGValue(g_tb_l) << 8);
+        v[0].Blue = (COLOR16)(GetBValue(g_tb_l) << 8);
+        v[0].Alpha = 0xff00;
+        v[1].x = (SHORT)w; v[1].y = (SHORT)h;
+        v[1].Red = (COLOR16)(GetRValue(g_tb_r) << 8);
+        v[1].Green = (COLOR16)(GetGValue(g_tb_r) << 8);
+        v[1].Blue = (COLOR16)(GetBValue(g_tb_r) << 8);
+        v[1].Alpha = 0xff00;
+        GRADIENT_RECT gr = { 0, 1 };
+        if (GradientFill(dc, v, 2, &gr, 1, GRADIENT_FILL_RECT_H)) return;
+    }
     RECT rc = { 0, 0, w, h };
     FillRect(dc, &rc, g_br_bar);
+}
+
+static void bar_paint(HDC dc, int w, int h) {
+    bar_fill_bg(dc, w, h);
     SetBkMode(dc, TRANSPARENT);
 
-    int tbl_x, edit_x, edit_w, res_x, res_w;
-    bar_geom(w, &tbl_x, &edit_x, &edit_w, &res_x, &res_w);
-    int copy_w = DP(COPY_W), menu_w = DP(MENU_W);
-    int copy_x = w - menu_w - copy_w;
+    BarGeom g;
+    bar_geom(w, h, &g);
     int copied = g_copied_tick && (GetTickCount() - g_copied_tick < 1200);
 
-    /* 输入框底衬：圆角深/浅底，和任务栏搜索框一致 */
-    RECT er = { edit_x - DP(5), DP(6), edit_x + edit_w + DP(5), h - DP(6) };
-    fill_round(dc, &er, g_theme.edit_bg, DP(12), 1, g_theme.edit_border);
+    /* 输入框：一条细描边的小圆角底，直接浮在任务栏底色上（无外框、无额外卡片） */
+    RECT er = { g.fl, g.ft, g.fr, g.fb };
+    fill_round(dc, &er, g_theme.edit_bg, DP(8), 1, g_theme.edit_border);
 
-    /* 悬停底色（任务栏按钮 hover 同款） */
-    if (g_hover) {
-        RECT hr;
-        if (g_hover == 1) { hr.left = tbl_x; hr.right = tbl_x + DP(TBL_W); }
-        else if (g_hover == 2) { hr.left = copy_x; hr.right = copy_x + copy_w; }
-        else if (g_hover == 4) { hr.left = DP(4); hr.right = DP(4) + DP(GRIP_W); }
-        else { hr.left = w - menu_w; hr.right = w; }
-        hr.top = DP(5); hr.bottom = h - DP(5);
-        fill_round(dc, &hr, g_theme.hover, DP(10), 0, 0);
-    }
-
-    /* 左侧拖动点：2 列 x 3 行 小圆点（按住可拖到别的屏幕的任务栏） */
-    {
-        HBRUSH gb = CreateSolidBrush(g_theme.muted);
-        int gcx = DP(4) + DP(GRIP_W) / 2;
-        int gcy = h / 2;
-        int dot = DP(2), step = DP(5);
-        int x0 = gcx - step / 2, y0 = gcy - step - dot / 2;
-        for (int c = 0; c < 2; c++) {
-            for (int r = 0; r < 3; r++) {
-                int dx = x0 + c * step, dy = y0 + r * step;
-                RECT dr = { dx, dy, dx + dot, dy + dot };
-                FillRect(dc, &dr, gb);
-            }
-        }
-        DeleteObject(gb);
-    }
-
-    /* 左侧「表格」按钮：3x3 网格图标，点击开合表格面板 */
-    int cx = tbl_x + DP(TBL_W) / 2;
-    int cy = h / 2 - (g_panel_visible ? DP(2) : 0);
-    int cell = DP(4), gap = DP(2);
-    int total = cell * 3 + gap * 2;
-    int ox = cx - total / 2, oy = cy - total / 2;
-    HBRUSH ib = CreateSolidBrush(g_panel_visible ? g_theme.accent : g_theme.text);
-    for (int r = 0; r < 3; r++) {
-        for (int c = 0; c < 3; c++) {
-            RECT cr = { ox + c * (cell + gap), oy + r * (cell + gap),
-                        ox + c * (cell + gap) + cell, oy + r * (cell + gap) + cell };
-            FillRect(dc, &cr, ib);
-        }
-    }
-    DeleteObject(ib);
-
-    /* 面板打开：按钮下方强调色指示条（任务栏活动应用同款） */
-    if (g_panel_visible) {
-        RECT ar = { cx - DP(8), h - DP(5), cx + DP(8), h - DP(3) };
-        fill_round(dc, &ar, g_theme.accent, DP(3), 0, 0);
+    /* 复制按钮悬停底色 */
+    if (g_hover == 2 && g.has_copy) {
+        RECT hr = { g.copy_x, g.ft, g.copy_x + g.copy_w, g.fb };
+        fill_round(dc, &hr, g_theme.hover, DP(8), 0, 0);
     }
 
     HGDIOBJ old = SelectObject(dc, g_font_ui ? g_font_ui : GetStockObject(DEFAULT_GUI_FONT));
 
-    /* 复制按钮 */
-    SetTextColor(dc, copied ? g_theme.ok : g_theme.text);
-    RECT cr = { copy_x, 0, copy_x + copy_w, h };
-    DrawTextW(dc, copied ? L"\u5df2\u590d\u5236" : L"\u590d\u5236", -1, &cr,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    /* 结果文字（输入框内右侧） */
+    if (g.has_res) {
+        SetTextColor(dc, accent_text_color());
+        RECT rr = { g.res_x, g.ft, g.res_x + g.res_w, g.fb };
+        DrawTextW(dc, g_result_text, -1, &rr,
+                  DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
 
-    /* 右侧 ≡ */
-    SetTextColor(dc, g_theme.text);
-    RECT mr = { w - menu_w, 0, w, h };
-    DrawTextW(dc, L"\u2261", -1, &mr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    /* 复制按钮：只在有结果时出现 */
+    if (g.has_copy) {
+        SetTextColor(dc, copied ? g_theme.ok : g_theme.text);
+        RECT cr = { g.copy_x, g.ft, g.copy_x + g.copy_w, g.fb };
+        DrawTextW(dc, copied ? L"\u5df2\u590d\u5236" : L"\u590d\u5236", -1, &cr,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
 
     SelectObject(dc, old);
-
-    /* 边框 */
-    HPEN pen = CreatePen(PS_SOLID, 1, g_theme.border);
-    HGDIOBJ oldpen = SelectObject(dc, pen);
-    HGDIOBJ oldbr = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    if (g_overlay) RoundRect(dc, 0, 0, w, h, DP(16), DP(16));
-    else Rectangle(dc, 0, 0, w, h);
-    SelectObject(dc, oldpen);
-    SelectObject(dc, oldbr);
-    DeleteObject(pen);
 }
 
 static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1597,9 +1677,6 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                  0, 0, 10, 10, hwnd, (HMENU)IDC_BAR_EDIT, g_hinst, NULL);
         SendMessageW(g_edit, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
         g_edit_old = (WNDPROC)SetWindowLongPtrW(g_edit, GWLP_WNDPROC, (LONG_PTR)edit_proc);
-        g_result = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE,
-                                   0, 0, 10, 10, hwnd, (HMENU)IDC_BAR_RESULT, g_hinst, NULL);
-        SendMessageW(g_result, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
         ui_fonts_update();
         return 0;
     }
@@ -1621,12 +1698,6 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetBkColor(dc, g_theme.edit_bg);
         return (LRESULT)g_br_edit;
     }
-    case WM_CTLCOLORSTATIC: {
-        HDC dc = (HDC)wp;
-        SetTextColor(dc, accent_text_color());
-        SetBkColor(dc, g_theme.bar);
-        return (LRESULT)g_br_bar;
-    }
     case WM_MOUSEMOVE: {
         if (g_drag_pending || g_drag_active) {
             POINT p;
@@ -1645,7 +1716,9 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         RECT rc;
         GetClientRect(hwnd, &rc);
-        int hv = bar_hit_button(rc.right, GET_X_LPARAM(lp));
+        BarGeom g;
+        bar_geom(rc.right, rc.bottom, &g);
+        int hv = bar_hit_button(&g, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         if (hv != g_hover) {
             g_hover = hv;
             InvalidateRect(hwnd, NULL, FALSE);
@@ -1669,35 +1742,49 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_LBUTTONDOWN: {
-        int x = GET_X_LPARAM(lp);
+        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         RECT rc;
         GetClientRect(hwnd, &rc);
-        int tbl_x, edit_x, edit_w, res_x, res_w;
-        bar_geom(rc.right, &tbl_x, &edit_x, &edit_w, &res_x, &res_w);
-        int copy_x = rc.right - DP(MENU_W) - DP(COPY_W);
-        if (x >= DP(4) && x < DP(4) + DP(GRIP_W)) {
-            /* 按住拖动点：拖到别的屏幕即挂到那块屏的任务栏 */
-            g_drag_pending = 1;
-            g_drag_active = 0;
-            GetCursorPos(&g_drag_start);
-            RECT br;
-            GetWindowRect(hwnd, &br);
-            g_drag_off.x = g_drag_start.x - br.left;
-            g_drag_off.y = g_drag_start.y - br.top;
-            SetCapture(hwnd);
+        BarGeom g;
+        bar_geom(rc.right, rc.bottom, &g);
+        if (g.has_copy && bar_hit_button(&g, x, y) == 2) {
+            do_copy();
             return 0;
         }
-        if (x >= rc.right - DP(MENU_W)) {
-            show_menu();
-        } else if (x >= copy_x) {
-            do_copy();
-        } else if (x >= tbl_x && x < tbl_x + DP(TBL_W)) {
-            toggle_panel(); /* 表格按钮 */
-        } else if (x >= res_x) {
-            toggle_panel(); /* 点结果区也开合表格（复制有专门按钮，且回车已自动复制） */
-        } else {
-            toggle_panel();
+        /* 输入框以外的底栏区域：按住即拖（整条可拖），拖到别的屏幕就挂到那块屏的任务栏 */
+        g_drag_pending = 1;
+        g_drag_active = 0;
+        GetCursorPos(&g_drag_start);
+        RECT br;
+        GetWindowRect(hwnd, &br);
+        g_drag_off.x = g_drag_start.x - br.left;
+        g_drag_off.y = g_drag_start.y - br.top;
+        SetCapture(hwnd);
+        return 0;
+    }
+    case WM_LBUTTONDBLCLK: {
+        /* 双击底栏空白处开合表格面板 */
+        g_drag_pending = 0;
+        g_drag_active = 0;
+        ReleaseCapture();
+        toggle_panel();
+        return 0;
+    }
+    case WM_RBUTTONUP:
+    case WM_CONTEXTMENU: {
+        /* 右键底栏直接弹菜单（原 ≡ 入口） */
+        if (msg == WM_CONTEXTMENU && (HWND)wp == hwnd) {
+            POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            if (p.x == -1 && p.y == -1) GetCursorPos(&p);
+            POINT q = p;
+            ScreenToClient(hwnd, &q);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            if (q.x < 0 || q.y < 0 || q.x >= rc.right || q.y >= rc.bottom) return 0;
+        } else if (msg == WM_CONTEXTMENU) {
+            return 0; /* 来自子控件（EDIT）的右键已由 edit_proc 处理 */
         }
+        show_menu();
         return 0;
     }
     case WM_LBUTTONUP:
@@ -1718,14 +1805,17 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT) {
+        if (LOWORD(lp) == HTCLIENT && hwnd == g_bar) {
             POINT p;
             GetCursorPos(&p);
             ScreenToClient(hwnd, &p);
-            if (p.x >= DP(4) && p.x < DP(4) + DP(GRIP_W) && !g_drag_active) {
-                SetCursor(LoadCursorW(NULL, IDC_SIZEALL));
-                return TRUE;
-            }
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            BarGeom g;
+            bar_geom(rc.right, rc.bottom, &g);
+            int oncopy = g.has_copy && bar_hit_button(&g, p.x, p.y) == 2;
+            SetCursor(LoadCursorW(NULL, oncopy ? IDC_ARROW : IDC_SIZEALL));
+            return TRUE;
         }
         break;
     case WM_COMMAND:
@@ -1743,7 +1833,6 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (hwnd == g_bar) {
             g_bar = NULL;
             g_edit = NULL;
-            g_result = NULL;
             g_embedded = 0;
             g_overlay = 0;
             g_taskbar = NULL;
@@ -1952,7 +2041,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.3");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.5");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
