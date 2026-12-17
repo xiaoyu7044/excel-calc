@@ -117,7 +117,6 @@ static wchar_t g_mon_device[64] = L""; /* 目标屏幕设备名（空 = 主屏�
 static HMONITOR g_target_mon = NULL;
 static HMODULE g_shcore = NULL;
 static int g_pinned = 0;            /* 图钉：钉住后点其他窗口/切到别的屏幕不自动收起 */
-static int g_temp_overlay = 0;      /* 开始菜单等 shell 弹层出现时临时脱离任务栏、置顶盖在条带上 */
 static DWORD g_last_click_tick = 0; /* 底栏双击判定（覆盖输入框等全部区域） */
 static POINT g_last_click_pt;
 static HWND g_last_click_hwnd = NULL;
@@ -144,6 +143,7 @@ static void bar_open(void);
 static void bar_close(void);
 static void bar_attach(void);
 static void cfg_save_pin(int on);
+static int taskbar_covered(HWND tb);
 static HWND taskbar_for_monitor(HMONITOR mon);
 void tray_add(void);
 
@@ -283,7 +283,7 @@ static void bar_colors_from_taskbar(COLORREF l, COLORREF r) {
 /* 抓屏取任务栏底色：在底栏窗口左右两侧各几个点、靠任务栏上下边缘取像素（避开居中图标），
  * 取不到（全屏/隐藏/拖动中）返回 0，配色退回系统主题默认值。 */
 static int taskbar_sample_colors(COLORREF *out_l, COLORREF *out_r) {
-    if (!g_bar || g_drag_active || !(g_overlay || g_embedded || g_temp_overlay)) return 0;
+    if (!g_bar || g_drag_active || !(g_overlay || g_embedded)) return 0;
     HWND tb = g_taskbar ? g_taskbar : taskbar_for_monitor(g_target_mon);
     if (!tb || !IsWindowVisible(tb)) return 0;
     RECT tr, br;
@@ -1400,54 +1400,9 @@ static int overlay_rect(HWND tb, RECT *out) {
     return 1;
 }
 
-/* 系统外壳弹层（开始菜单/搜索/任务视图/操作中心）：按进程名判定最稳，
- * 不依赖具体版本的窗口类名（Win10 是 CoreWindow，Win11 新版是 XamlExplorerHostIslandWindow） */
-static int proc_is_shell_host(DWORD pid) {
-    if (!pid) return 0;
-    wchar_t path[MAX_PATH * 2];
-    DWORD n = MAX_PATH * 2;
-    HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!hp) return 0;
-    int ok = QueryFullProcessImageNameW(hp, 0, path, &n);
-    CloseHandle(hp);
-    if (!ok) return 0;
-    const wchar_t *base = wcsrchr(path, L'\\');
-    base = base ? base + 1 : path;
-    static const wchar_t *names[] = {
-        L"StartMenuExperienceHost.exe", L"ShellExperienceHost.exe",
-        L"SearchHost.exe", L"SearchApp.exe", L"SearchUI.exe", L"LockApp.exe", NULL
-    };
-    for (int i = 0; names[i]; i++)
-        if (_wcsicmp(base, names[i]) == 0) return 1;
-    return 0;
-}
-
-static int is_shell_overlay_window(HWND h) {
-    if (!h || !IsWindowVisible(h)) return 0;
-    wchar_t cls[80] = L"";
-    if (!GetClassNameW(h, cls, 80)) return 0;
-    if (!wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd")) return 0;
-    if (!wcscmp(cls, L"MultitaskingViewFrame")) return 1;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(h, &pid);
-    return proc_is_shell_host(pid);
-}
-
-/* 前台当前是不是开始菜单/搜索等系统弹层（含子窗） */
-static int shell_overlay_active(void) {
-    HWND fg = GetForegroundWindow();
-    if (!fg) return 0;
-    if (is_shell_overlay_window(fg)) return 1;
-    HWND root = GetAncestor(fg, GA_ROOT);
-    if (root && root != fg && is_shell_overlay_window(root)) return 1;
-    return 0;
-}
-
 static int foreground_is_fullscreen(void) {
     HWND fg = GetForegroundWindow();
     if (!fg || fg == g_bar) return 0;
-    /* 开始菜单/搜索常常是透明全屏窗：不能按「全屏程序」处理，否则底栏会被隐藏 */
-    if (shell_overlay_active()) return 0;
     wchar_t cls[64] = L"";
     GetClassNameW(fg, cls, 64);
     if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
@@ -1478,7 +1433,7 @@ static void overlay_update(void) {
             mi.cbSize = sizeof(mi);
             int vis = IsWindowVisible(tb) && GetMonitorInfoW(mon, &mi) &&
                       (inter.bottom - inter.top) >= DP(12);
-            want_show = vis && !foreground_is_fullscreen();
+            want_show = vis && !(foreground_is_fullscreen() && taskbar_covered(tb));
         }
     }
     if (want_show) {
@@ -1506,52 +1461,23 @@ static void overlay_update(void) {
     }
 }
 
-/* 开始菜单/搜索/任务视图打开时保住底栏不被遮住：
- *   - 覆盖模式（Win11）：确认可见并重新置顶，压过开始菜单的透明全屏层；
- *   - 嵌入模式（经典任务栏）：临时脱离任务栏变成顶层覆盖窗，弹层关了再挂回去。 */
-static void bar_shell_guard(void) {
-    if (!g_bar) return;
-    int ov = shell_overlay_active();
-    if (g_temp_overlay) {
-        if (!ov) {
-            g_temp_overlay = 0;
-            bar_attach();
-            if (g_panel_visible) panel_place();
-        } else {
-            SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-        return;
-    }
-    if (g_embedded && ov) {
-        RECT want;
-        /* 临时覆盖窗保持底栏原来的位置尺寸，别让它在开始菜单打开时跳位置 */
-        if (!GetWindowRect(g_bar, &want)) return;
-        HWND tb = g_taskbar ? g_taskbar : taskbar_for_monitor(g_target_mon);
-        if (tb) g_taskbar = tb;
-        LONG_PTR st = GetWindowLongPtrW(g_bar, GWL_STYLE);
-        st = (st & ~WS_CHILD) | WS_POPUP;
-        SetWindowLongPtrW(g_bar, GWL_STYLE, st);
-        SetParent(g_bar, NULL);
-        g_embedded = 0;
-        g_temp_overlay = 1;
-        SetWindowPos(g_bar, HWND_TOPMOST, want.left, want.top,
-                     want.right - want.left, want.bottom - want.top,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        bar_round_region();
-        theme_refresh();
-        return;
-    }
-    if (g_overlay && ov) {
-        if (!IsWindowVisible(g_bar)) ShowWindow(g_bar, SW_SHOWNOACTIVATE);
-        SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    }
+/* 任务栏此刻是否真的被别的窗口盖住（全屏程序等）。
+ * 在任务栏左端选一个不在底栏内的点，看 WindowFromPoint 落到的根窗是不是任务栏自己。
+ * 开始菜单/搜索/通知中心弹出时任务栏仍在最上面点得到，所以不会再被误判成全屏而隐藏底栏。 */
+static int taskbar_covered(HWND tb) {
+    RECT tr;
+    if (!GetWindowRect(tb, &tr)) return 0;
+    POINT p = { tr.left + DP(40), (tr.top + tr.bottom) / 2 };
+    HWND under = WindowFromPoint(p);
+    if (!under) return 0;
+    HWND root = GetAncestor(under, GA_ROOT);
+    if (under == tb || root == tb || IsChild(tb, under)) return 0;
+    if (g_bar && (under == g_bar || root == g_bar || IsChild(g_bar, under))) return 0;
+    return 1;
 }
 
 static void bar_attach(void) {
     if (!g_bar) return;
-    g_temp_overlay = 0;
     /* 幂等：已挂在旧任务栏/旧 AppBar 上时先摘下来，再按当前目标屏重新挂 */
     if (g_appbar_registered) {
         APPBARDATA abd;
@@ -1669,7 +1595,6 @@ static void bar_close(void) {
     g_edit = NULL;
     g_embedded = 0;
     g_overlay = 0;
-    g_temp_overlay = 0;
     g_taskbar = NULL;
     g_appbar_registered = 0;
     DestroyWindow(b);
@@ -2017,7 +1942,6 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_edit = NULL;
             g_embedded = 0;
             g_overlay = 0;
-            g_temp_overlay = 0;
             g_taskbar = NULL;
             g_appbar_registered = 0;
         }
@@ -2085,7 +2009,6 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 theme_refresh();
             }
             if (g_overlay) overlay_update();
-            bar_shell_guard();
             if (g_panel_visible) {
                 if (!g_pinned) {
                     HWND fg = GetForegroundWindow();
@@ -2231,7 +2154,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.8");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.9");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
