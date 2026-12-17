@@ -418,6 +418,16 @@ static void init_paths(void) {
         else
             swprintf(g_page_url, MAX_PATH * 6, L"file:///%ls", g_page);
         g_page_url[MAX_PATH * 6 - 1] = 0;
+        /* 给 file:// URL 加文件时间戳，避免 WebView2 复用旧缓存页面（换新版后仍显示旧界面） */
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        if (g_page_url[0] && GetFileAttributesExW(g_page, GetFileExInfoStandard, &fad)) {
+            wchar_t bust[MAX_PATH * 6 + 40];
+            swprintf(bust, MAX_PATH * 6 + 40, L"%ls?v=%08x%08x", g_page_url,
+                     (unsigned)fad.ftLastWriteTime.dwHighDateTime,
+                     (unsigned)fad.ftLastWriteTime.dwLowDateTime);
+            wcsncpy(g_page_url, bust, MAX_PATH * 6 - 1);
+            g_page_url[MAX_PATH * 6 - 1] = 0;
+        }
     }
 }
 
@@ -1942,7 +1952,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.1");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -1996,7 +2006,28 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     g_hinst = hInst;
 
     HANDLE mtx = CreateMutexW(NULL, TRUE, L"ExcelCalcSingleInstance");
-    if (mtx && GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+    if (mtx && GetLastError() == ERROR_ALREADY_EXISTS) {
+        /* 已有实例常驻：若不提示，用户会以为自己启动的是新解压的这份，看到的却是旧进程的窗口 */
+        wchar_t oldpath[MAX_PATH * 2] = L"（未能读取路径）";
+        HWND existing = FindWindowW(L"ExcelCalcBar", NULL);
+        if (!existing) existing = FindWindowW(L"ExcelCalcPanel", NULL);
+        if (existing) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(existing, &pid);
+            HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (hp) {
+                DWORD n = MAX_PATH * 2;
+                if (!QueryFullProcessImageNameW(hp, 0, oldpath, &n)) oldpath[0] = 0;
+                CloseHandle(hp);
+            }
+        }
+        wchar_t msg[MAX_PATH * 4];
+        swprintf(msg, MAX_PATH * 4,
+                 L"Excel 计算器已经有一个实例在运行：\n%ls\n\n正在显示的是上面这个旧实例的窗口。\n请先右键托盘图标 → 退出（或在任务管理器结束 ExcelCalc.exe），再启动本程序（%ls）。",
+                 oldpath, g_page);
+        MessageBoxW(NULL, msg, L"Excel 计算器", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        return 0;
+    }
 
     enable_dpi_awareness();
     init_dpi();

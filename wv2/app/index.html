@@ -38,7 +38,7 @@
     user-select: none;
   }
   #title { font-weight: 600; letter-spacing: .5px; white-space: nowrap; }
-  #status { flex: 1; min-width: 0; margin: 0 10px; text-align: right; font-size: 12px;
+  #status { flex: 1; min-width: 0; margin: 0 4px; text-align: right; font-size: 12px;
             color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #saveBtn {
     flex: none; height: 26px; padding: 0 12px; border: none; border-radius: 4px;
@@ -47,14 +47,13 @@
     display: inline-flex; align-items: center; gap: 5px;
   }
   #newBtn, #openBtn, #convBtn {
-    flex: none; height: 26px; padding: 0 8px; margin-right: 4px;
+    flex: none; height: 26px; padding: 0 6px; margin-right: 3px;
     border: 1px solid var(--border); border-radius: 4px;
     background: transparent; color: var(--fg);
     font: 12.5px/1 "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default;
     display: inline-flex; align-items: center; gap: 4px;
   }
-  #convBtn { width: 30px; padding: 0; justify-content: center; }
-  #newBtn, #openBtn, #convBtn { margin-right: 4px; }
+  #convBtn { padding: 0 7px; }
   #newBtn:hover, #openBtn:hover, #convBtn:hover { background: var(--hover); }
   #newBtn:active, #openBtn:active, #convBtn:active { filter: brightness(0.94); }
   #newBtn:disabled, #openBtn:disabled { opacity: .55; }
@@ -207,8 +206,9 @@
 <div id="topbar">
   <span id="title">计算表格</span>
   <span id="status"></span>
-  <button id="convBtn" type="button" title="单位换算（有限元常用单位）" aria-label="单位换算">
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
+  <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
+    <span>换算</span>
   </button>
   <button id="newBtn" type="button" title="新建空白表格（清空当前表格内容）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5h6l4 4v9H3z"/><path d="M9 1.5v4h4"/></svg>
