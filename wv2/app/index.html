@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v4.6</title>
+<title>Excel 计算器 v4.7</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -211,7 +211,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v4.6">计算表格</span>
+  <span id="title" title="Excel 计算器 v4.7">计算表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -687,11 +687,16 @@
       e.preventDefault(); e.stopPropagation();
       var color = sw.getAttribute('data-c') || '';
       var m = mode;
+      var v = color === '' ? (m === 'bg' ? '' : '#000000') : color;
       try {
-        if (color === '') {
-          luckysheet.setRangeFormat(m, m === 'bg' ? '' : '#000000');
-        } else {
-          luckysheet.setRangeFormat(m, color);
+        // Luckysheet 的 setRangeFormat 对空单元格不生效（设置完单元格仍是 {}），
+        // 改为逐格 setCellFormat：空单元格、有内容单元格都能上色/清除
+        var sel = rcGetSel();
+        if (!sel) { setStatus('请先选中单元格', true); return; }
+        for (var rr = sel.r0; rr <= sel.r1; rr++) {
+          for (var cc = sel.c0; cc <= sel.c1; cc++) {
+            luckysheet.setCellFormat(rr, cc, m, v);
+          }
         }
         save();
         setStatus((m === 'bg' ? (color ? '已设置底色 ' : '已清除底色') : (color ? '已设置字色 ' : '已恢复默认字色')) + color);

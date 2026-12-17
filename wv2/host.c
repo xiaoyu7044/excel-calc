@@ -73,7 +73,7 @@ static HBRUSH g_br_bar, g_br_edit;
 #define EDIT_H 22      /* 原生 EDIT 控件高度 */
 #define RES_W 100
 #define COPY_W 48
-#define BAR_W 500      /* 嵌入/覆盖任务栏时的逻辑宽度 */
+#define BAR_W 380      /* 嵌入/覆盖任务栏时的逻辑宽度 */
 #define MIN_BAR_W 260  /* 再窄就让位改走 AppBar，避免各区块叠在一起 */
 #define EDIT_MIN_W 60  /* 输入框最小宽（极限情况） */
 #define EDIT_KEEP_W 150 /* 变窄时先压结果区，保住输入框至少这么宽 */
@@ -2041,7 +2041,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.6");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.7");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
