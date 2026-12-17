@@ -116,6 +116,11 @@ static POINT g_drag_start;
 static wchar_t g_mon_device[64] = L""; /* 目标屏幕设备名（空 = 主屏） */
 static HMONITOR g_target_mon = NULL;
 static HMODULE g_shcore = NULL;
+static int g_pinned = 0;            /* 图钉：钉住后点其他窗口/切到别的屏幕不自动收起 */
+static int g_temp_overlay = 0;      /* 开始菜单等 shell 弹层出现时临时脱离任务栏、置顶盖在条带上 */
+static DWORD g_last_click_tick = 0; /* 底栏双击判定（覆盖输入框等全部区域） */
+static POINT g_last_click_pt;
+static HWND g_last_click_hwnd = NULL;
 
 /* WebView2 */
 typedef HRESULT (STDMETHODCALLTYPE *CreateEnvFn)(
@@ -137,6 +142,8 @@ static void panel_place(void);
 static void appbar_dock(HWND hwnd);
 static void bar_open(void);
 static void bar_close(void);
+static void bar_attach(void);
+static void cfg_save_pin(int on);
 static HWND taskbar_for_monitor(HMONITOR mon);
 void tray_add(void);
 
@@ -276,7 +283,7 @@ static void bar_colors_from_taskbar(COLORREF l, COLORREF r) {
 /* 抓屏取任务栏底色：在底栏窗口左右两侧各几个点、靠任务栏上下边缘取像素（避开居中图标），
  * 取不到（全屏/隐藏/拖动中）返回 0，配色退回系统主题默认值。 */
 static int taskbar_sample_colors(COLORREF *out_l, COLORREF *out_r) {
-    if (!g_bar || g_drag_active || !(g_overlay || g_embedded)) return 0;
+    if (!g_bar || g_drag_active || !(g_overlay || g_embedded || g_temp_overlay)) return 0;
     HWND tb = g_taskbar ? g_taskbar : taskbar_for_monitor(g_target_mon);
     if (!tb || !IsWindowVisible(tb)) return 0;
     RECT tr, br;
@@ -903,10 +910,29 @@ static void do_open_pending(void) {
     free(b64);
 }
 
+static void pin_push_page(void) {
+    webview_exec(g_pinned ? L"window.__setPinned && window.__setPinned(1)"
+                          : L"window.__setPinned && window.__setPinned(0)");
+}
+
 static void handle_web_message(const wchar_t *msg) {
     if (!msg) return;
     if (!wcscmp(msg, L"get-theme")) {
         theme_push_page();
+        return;
+    }
+    if (!wcscmp(msg, L"get-pin")) {
+        pin_push_page();
+        return;
+    }
+    if (wcsncmp(msg, L"set-pin|", 8) == 0) {
+        int on = msg[8] == L'1';
+        if (on != g_pinned) {
+            g_pinned = on;
+            cfg_save_pin(g_pinned);
+        }
+        pin_push_page();
+        if (g_app) InvalidateRect(g_bar, NULL, FALSE);
         return;
     }
     if (!wcscmp(msg, L"get-mirror")) {
@@ -1125,6 +1151,21 @@ static void cfg_load_monitor(void) {
         g_mon_device[0] = 0;
     g_mon_device[63] = 0;
     RegCloseKey(k);
+}
+
+static void cfg_save_pin(int on) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS)
+        return;
+    DWORD v = on ? 1 : 0;
+    RegSetValueExW(k, L"Pinned", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+    RegCloseKey(k);
+}
+
+static void cfg_load_pin(void) {
+    DWORD v = 0;
+    g_pinned = 0;
+    if (reg_read_dword(CFG_KEY, L"Pinned", &v)) g_pinned = v ? 1 : 0;
 }
 
 static void refresh_target_monitor(void) {
@@ -1359,9 +1400,54 @@ static int overlay_rect(HWND tb, RECT *out) {
     return 1;
 }
 
+/* 系统外壳弹层（开始菜单/搜索/任务视图/操作中心）：按进程名判定最稳，
+ * 不依赖具体版本的窗口类名（Win10 是 CoreWindow，Win11 新版是 XamlExplorerHostIslandWindow） */
+static int proc_is_shell_host(DWORD pid) {
+    if (!pid) return 0;
+    wchar_t path[MAX_PATH * 2];
+    DWORD n = MAX_PATH * 2;
+    HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hp) return 0;
+    int ok = QueryFullProcessImageNameW(hp, 0, path, &n);
+    CloseHandle(hp);
+    if (!ok) return 0;
+    const wchar_t *base = wcsrchr(path, L'\\');
+    base = base ? base + 1 : path;
+    static const wchar_t *names[] = {
+        L"StartMenuExperienceHost.exe", L"ShellExperienceHost.exe",
+        L"SearchHost.exe", L"SearchApp.exe", L"SearchUI.exe", L"LockApp.exe", NULL
+    };
+    for (int i = 0; names[i]; i++)
+        if (_wcsicmp(base, names[i]) == 0) return 1;
+    return 0;
+}
+
+static int is_shell_overlay_window(HWND h) {
+    if (!h || !IsWindowVisible(h)) return 0;
+    wchar_t cls[80] = L"";
+    if (!GetClassNameW(h, cls, 80)) return 0;
+    if (!wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd")) return 0;
+    if (!wcscmp(cls, L"MultitaskingViewFrame")) return 1;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    return proc_is_shell_host(pid);
+}
+
+/* 前台当前是不是开始菜单/搜索等系统弹层（含子窗） */
+static int shell_overlay_active(void) {
+    HWND fg = GetForegroundWindow();
+    if (!fg) return 0;
+    if (is_shell_overlay_window(fg)) return 1;
+    HWND root = GetAncestor(fg, GA_ROOT);
+    if (root && root != fg && is_shell_overlay_window(root)) return 1;
+    return 0;
+}
+
 static int foreground_is_fullscreen(void) {
     HWND fg = GetForegroundWindow();
     if (!fg || fg == g_bar) return 0;
+    /* 开始菜单/搜索常常是透明全屏窗：不能按「全屏程序」处理，否则底栏会被隐藏 */
+    if (shell_overlay_active()) return 0;
     wchar_t cls[64] = L"";
     GetClassNameW(fg, cls, 64);
     if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
@@ -1420,8 +1506,52 @@ static void overlay_update(void) {
     }
 }
 
+/* 开始菜单/搜索/任务视图打开时保住底栏不被遮住：
+ *   - 覆盖模式（Win11）：确认可见并重新置顶，压过开始菜单的透明全屏层；
+ *   - 嵌入模式（经典任务栏）：临时脱离任务栏变成顶层覆盖窗，弹层关了再挂回去。 */
+static void bar_shell_guard(void) {
+    if (!g_bar) return;
+    int ov = shell_overlay_active();
+    if (g_temp_overlay) {
+        if (!ov) {
+            g_temp_overlay = 0;
+            bar_attach();
+            if (g_panel_visible) panel_place();
+        } else {
+            SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        return;
+    }
+    if (g_embedded && ov) {
+        RECT want;
+        /* 临时覆盖窗保持底栏原来的位置尺寸，别让它在开始菜单打开时跳位置 */
+        if (!GetWindowRect(g_bar, &want)) return;
+        HWND tb = g_taskbar ? g_taskbar : taskbar_for_monitor(g_target_mon);
+        if (tb) g_taskbar = tb;
+        LONG_PTR st = GetWindowLongPtrW(g_bar, GWL_STYLE);
+        st = (st & ~WS_CHILD) | WS_POPUP;
+        SetWindowLongPtrW(g_bar, GWL_STYLE, st);
+        SetParent(g_bar, NULL);
+        g_embedded = 0;
+        g_temp_overlay = 1;
+        SetWindowPos(g_bar, HWND_TOPMOST, want.left, want.top,
+                     want.right - want.left, want.bottom - want.top,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        bar_round_region();
+        theme_refresh();
+        return;
+    }
+    if (g_overlay && ov) {
+        if (!IsWindowVisible(g_bar)) ShowWindow(g_bar, SW_SHOWNOACTIVATE);
+        SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
 static void bar_attach(void) {
     if (!g_bar) return;
+    g_temp_overlay = 0;
     /* 幂等：已挂在旧任务栏/旧 AppBar 上时先摘下来，再按当前目标屏重新挂 */
     if (g_appbar_registered) {
         APPBARDATA abd;
@@ -1539,6 +1669,7 @@ static void bar_close(void) {
     g_edit = NULL;
     g_embedded = 0;
     g_overlay = 0;
+    g_temp_overlay = 0;
     g_taskbar = NULL;
     g_appbar_registered = 0;
     DestroyWindow(b);
@@ -1589,11 +1720,47 @@ static void do_eval(void) {
     }
 }
 
+/* 底栏双击判定：整条底栏（含输入框）都算，容忍间隔/位移比系统默认略大 */
+static int dbl_click_hit(HWND h) {
+    POINT p;
+    GetCursorPos(&p);
+    DWORD now = GetTickCount();
+    DWORD dct = GetDoubleClickTime();
+    if (!dct || dct > 900) dct = 500;
+    int tx = GetSystemMetrics(SM_CXDOUBLECLK), ty = GetSystemMetrics(SM_CYDOUBLECLK);
+    if (tx < DP(10)) tx = DP(10);
+    if (ty < DP(8)) ty = DP(8);
+    int hit = g_last_click_hwnd == h && g_last_click_tick &&
+              (now - g_last_click_tick) <= dct &&
+              abs(p.x - g_last_click_pt.x) <= tx &&
+              abs(p.y - g_last_click_pt.y) <= ty;
+    if (hit) {
+        g_last_click_tick = 0;
+        g_last_click_hwnd = NULL;
+        return 1;
+    }
+    g_last_click_tick = now;
+    g_last_click_hwnd = h;
+    g_last_click_pt = p;
+    return 0;
+}
+
 static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_KEYDOWN && wp == VK_RETURN) { do_eval(); return 0; }
     if (msg == WM_KEYDOWN && wp == VK_ESCAPE) { hide_panel(); return 0; }
     if (msg == WM_CHAR && (wp == L'\r' || wp == L'\n' || wp == 27)) return 0;
     if (msg == WM_CONTEXTMENU) { show_menu(); return 0; } /* 输入框上右键也弹底栏菜单 */
+    if (msg == WM_LBUTTONDBLCLK) {
+        /* 输入框里双击也开合表格（原生 EDIT 会吃掉双击做选词） */
+        g_last_click_tick = 0;
+        g_last_click_hwnd = NULL;
+        toggle_panel();
+        return 0;
+    }
+    if (msg == WM_LBUTTONDOWN && dbl_click_hit(h)) {
+        toggle_panel();
+        return 0;
+    }
     return CallWindowProcW(g_edit_old, h, msg, wp, lp);
 }
 
@@ -1748,7 +1915,16 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         BarGeom g;
         bar_geom(rc.right, rc.bottom, &g);
         if (g.has_copy && bar_hit_button(&g, x, y) == 2) {
+            g_last_click_tick = 0;
+            g_last_click_hwnd = NULL;
             do_copy();
+            return 0;
+        }
+        if (dbl_click_hit(hwnd)) {
+            g_drag_pending = 0;
+            g_drag_active = 0;
+            ReleaseCapture();
+            toggle_panel();
             return 0;
         }
         /* 输入框以外的底栏区域：按住即拖（整条可拖），拖到别的屏幕就挂到那块屏的任务栏 */
@@ -1763,7 +1939,9 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_LBUTTONDBLCLK: {
-        /* 双击底栏空白处开合表格面板 */
+        /* 双击底栏任意处开合表格面板 */
+        g_last_click_tick = 0;
+        g_last_click_hwnd = NULL;
         g_drag_pending = 0;
         g_drag_active = 0;
         ReleaseCapture();
@@ -1793,7 +1971,11 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_drag_pending = 0;
             g_drag_active = 0;
             ReleaseCapture();
-            if (a) bar_drop(1);
+            if (a) {
+                g_last_click_tick = 0; /* 拖动过就不算双击的前半次 */
+                g_last_click_hwnd = NULL;
+                bar_drop(1);
+            }
         }
         return 0;
     case WM_CAPTURECHANGED:
@@ -1835,6 +2017,7 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_edit = NULL;
             g_embedded = 0;
             g_overlay = 0;
+            g_temp_overlay = 0;
             g_taskbar = NULL;
             g_appbar_registered = 0;
         }
@@ -1902,18 +2085,25 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 theme_refresh();
             }
             if (g_overlay) overlay_update();
+            bar_shell_guard();
             if (g_panel_visible) {
-                HWND fg = GetForegroundWindow();
-                int ours = fg && (fg == g_panel || fg == g_bar || IsChild(g_panel, fg) ||
-                                  (g_bar && IsChild(g_bar, fg)));
-                if (!ours && fg && IsChild(g_taskbar, fg)) {
-                    /* 点在任务栏上：点在我们条内则保留，点任务栏别处则收起 */
-                    POINT pt;
-                    RECT br;
-                    GetCursorPos(&pt);
-                    if (g_bar && GetWindowRect(g_bar, &br) && PtInRect(&br, pt)) ours = 1;
+                if (!g_pinned) {
+                    HWND fg = GetForegroundWindow();
+                    int ours = fg && (fg == g_panel || fg == g_bar || IsChild(g_panel, fg) ||
+                                      (g_bar && IsChild(g_bar, fg)));
+                    if (!ours && fg && IsChild(g_taskbar, fg)) {
+                        /* 点在任务栏上：点在我们条内则保留，点任务栏别处则收起 */
+                        POINT pt;
+                        RECT br;
+                        GetCursorPos(&pt);
+                        if (g_bar && GetWindowRect(g_bar, &br) && PtInRect(&br, pt)) ours = 1;
+                    }
+                    if (fg && !ours) hide_panel();
+                } else if (g_panel) {
+                    /* 钉住：保持置顶，不被别的窗口压住 */
+                    SetWindowPos(g_panel, HWND_TOPMOST, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
-                if (fg && !ours) hide_panel();
             } else if (g_controller && g_last_hide_tick &&
                        GetTickCount() - g_last_hide_tick >= (DWORD)IDLE_RELEASE_MS) {
                 release_webview();
@@ -2041,7 +2231,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.7");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.8");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -2122,6 +2312,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     init_dpi();
     init_paths();
     cfg_load_monitor();
+    cfg_load_pin();
 
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 1;
 

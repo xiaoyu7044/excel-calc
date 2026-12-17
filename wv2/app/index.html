@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v4.7</title>
+<title>Excel 计算器 v4.8</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -38,26 +38,31 @@
     user-select: none;
   }
   #title { font-weight: 600; letter-spacing: .5px; white-space: nowrap; }
-  #status { flex: 1; min-width: 0; margin: 0 4px; text-align: right; font-size: 12px;
+  @media (max-width: 420px) { #title { display: none; } }
+  #status { flex: 1; min-width: 0; margin: 0 3px; text-align: right; font-size: 12px;
             color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #saveBtn {
-    flex: none; height: 26px; padding: 0 12px; border: none; border-radius: 4px;
+    flex: none; height: 26px; padding: 0 9px; margin-right: 2px; border: none; border-radius: 4px;
     background: var(--accent); color: var(--accent-fg);
     font: 12.5px/1 "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default;
     display: inline-flex; align-items: center; gap: 5px;
   }
-  #newBtn, #openBtn, #convBtn {
-    flex: none; height: 26px; padding: 0 6px; margin-right: 3px;
+  #newBtn, #openBtn, #convBtn, #pinBtn {
+    flex: none; height: 26px; padding: 0 4px; margin-right: 2px;
     border: 1px solid var(--border); border-radius: 4px;
     background: transparent; color: var(--fg);
     font: 12.5px/1 "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default;
-    display: inline-flex; align-items: center; gap: 4px;
+    display: inline-flex; align-items: center; gap: 3px;
   }
-  #convBtn { padding: 0 7px; }
+  #convBtn { padding: 0 5px; }
+  #pinBtn { padding: 0 5px; margin-right: 0; }
+  #pinBtn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
   #newBtn:hover, #openBtn:hover, #convBtn:hover { background: var(--hover); }
-  #newBtn:active, #openBtn:active, #convBtn:active { filter: brightness(0.94); }
+  #pinBtn:hover { background: var(--hover); }
+  #pinBtn.on:hover { background: var(--accent); filter: brightness(1.08); }
+  #newBtn:active, #openBtn:active, #convBtn:active, #pinBtn:active { filter: brightness(0.94); }
   #newBtn:disabled, #openBtn:disabled { opacity: .55; }
-  #newBtn svg, #openBtn svg, #convBtn svg { display: block; }
+  #newBtn svg, #openBtn svg, #convBtn svg, #pinBtn svg { display: block; }
   #saveBtn:hover { filter: brightness(1.08); }
   #saveBtn:active { filter: brightness(0.92); }
   #saveBtn:disabled { opacity: .55; }
@@ -211,7 +216,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v4.7">计算表格</span>
+  <span id="title" title="Excel 计算器 v4.8">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -228,6 +233,9 @@
   <button id="saveBtn" type="button" title="保存为 Excel 文件 (.xlsx)">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5v8.5"/><path d="M4.5 6.5L8 10l3.5-3.5"/><path d="M2 12.5v1.5h12v-1.5"/></svg>
     <span>保存 Excel</span>
+  </button>
+  <button id="pinBtn" type="button" aria-pressed="false" title="钉住表格：点其他窗口或切到别的屏幕时不自动收起">
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
   </button>
 </div>
 <div id="luckysheet"></div>
@@ -297,6 +305,7 @@
   var statusEl = document.getElementById('status');
   function setStatus(text, isErr) {
     statusEl.textContent = text || '';
+    statusEl.title = text || '';
     statusEl.style.color = isErr ? '#c0392b' : '';
   }
 
@@ -2016,9 +2025,29 @@
     window.__ucOpen = openDialog;
   })();
 
+  /* ---------- 图钉：钉住后点其他窗口/切到别的屏幕不自动收起（宿主保存状态） ---------- */
+  var pinBtn = document.getElementById('pinBtn');
+  var pinned = false;
+  function applyPinned(on) {
+    pinned = !!on;
+    pinBtn.classList.toggle('on', pinned);
+    pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+    pinBtn.title = pinned ? '已钉住：点其他窗口或切到别的屏幕不收起（点击取消）'
+                          : '钉住表格：点其他窗口或切到别的屏幕时不自动收起';
+  }
+  window.__setPinned = function (on) { applyPinned(on); };
+  pinBtn.addEventListener('click', function () {
+    var host = window.chrome && window.chrome.webview;
+    var next = !pinned;
+    if (host && host.postMessage) host.postMessage('set-pin|' + (next ? '1' : '0'));
+    else applyPinned(next);
+    setStatus(next ? '已钉住' : '已取消钉住');
+  });
+
   /* ---------- 宿主联动：主题同步 / 尺寸变化重排 ---------- */
   if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
     window.chrome.webview.postMessage('get-theme');
+    window.chrome.webview.postMessage('get-pin');
   }
   if (window.ResizeObserver) {
     var roWait = 0;
