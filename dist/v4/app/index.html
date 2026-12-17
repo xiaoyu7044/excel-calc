@@ -46,17 +46,19 @@
     font: 12.5px/1 "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default;
     display: inline-flex; align-items: center; gap: 5px;
   }
-  #newBtn, #openBtn {
-    flex: none; height: 26px; padding: 0 12px; margin-right: 8px;
+  #newBtn, #openBtn, #convBtn {
+    flex: none; height: 26px; padding: 0 8px; margin-right: 4px;
     border: 1px solid var(--border); border-radius: 4px;
     background: transparent; color: var(--fg);
     font: 12.5px/1 "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default;
-    display: inline-flex; align-items: center; gap: 5px;
+    display: inline-flex; align-items: center; gap: 4px;
   }
-  #newBtn:hover, #openBtn:hover { background: var(--hover); }
-  #newBtn:active, #openBtn:active { filter: brightness(0.94); }
+  #convBtn { width: 30px; padding: 0; justify-content: center; }
+  #newBtn, #openBtn, #convBtn { margin-right: 4px; }
+  #newBtn:hover, #openBtn:hover, #convBtn:hover { background: var(--hover); }
+  #newBtn:active, #openBtn:active, #convBtn:active { filter: brightness(0.94); }
   #newBtn:disabled, #openBtn:disabled { opacity: .55; }
-  #newBtn svg, #openBtn svg { display: block; }
+  #newBtn svg, #openBtn svg, #convBtn svg { display: block; }
   #saveBtn:hover { filter: brightness(1.08); }
   #saveBtn:active { filter: brightness(0.92); }
   #saveBtn:disabled { opacity: .55; }
@@ -127,12 +129,87 @@
     border-radius: 0 0 0 5px; cursor: pointer; z-index: 20;
   }
   .calc-note-del:hover { background: #c0392b; }
+
+  /* ---------- 单位换算弹窗（方案 B 双栏工作台） ---------- */
+  #ucOv {
+    --uc-card:#ffffff; --uc-line:#e3e8ee; --uc-soft:#f7f9fb; --uc-tint:#eaf3fc;
+    --uc-ink:#12263a; --uc-num:#0b4f93; --uc-em:#b35309; --uc-muted:#7b8b99; --uc-input:#c5d0dc;
+    position: fixed; inset: 0; z-index: 200000; display: none;
+    align-items: center; justify-content: center; background: rgba(15,25,40,.28);
+    font: 13px/1.45 "Microsoft YaHei", "Segoe UI", sans-serif; color: var(--fg);
+  }
+  html[data-theme="dark"] #ucOv {
+    --uc-card:#262b31; --uc-line:#39424c; --uc-soft:#2c3238; --uc-tint:#1d3a55;
+    --uc-ink:#eaf2fa; --uc-num:#9fd0ff; --uc-em:#ffb547; --uc-muted:#9aa7b4; --uc-input:#47525e;
+    background: rgba(0,0,0,.45);
+  }
+  #ucDlg {
+    width: 420px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px);
+    background: var(--uc-card); border: 1px solid #cfd8e3; border-radius: 10px;
+    box-shadow: 0 12px 40px rgba(10,25,45,.30), 0 2px 6px rgba(10,25,45,.18);
+    display: flex; flex-direction: column; overflow: hidden; user-select: none;
+  }
+  html[data-theme="dark"] #ucDlg { border-color: #46515d; box-shadow: 0 12px 40px rgba(0,0,0,.55); }
+  .uc-head { height: 46px; flex: none; display: flex; align-items: center; padding: 0 14px; border-bottom: 1px solid var(--uc-line); }
+  .uc-head .t { font-size: 14px; font-weight: 600; letter-spacing: .3px; }
+  .uc-head .s { font-size: 11.5px; color: var(--uc-muted); margin-left: 8px; }
+  .uc-x { margin-left: auto; width: 24px; height: 24px; border-radius: 4px; border: 0; background: transparent; color: var(--muted); font-size: 15px; line-height: 22px; cursor: default; }
+  .uc-x:hover { background: var(--hover); }
+  .uc-chips { display: flex; gap: 5px; padding: 9px 14px 8px; overflow-x: auto; flex: none; scrollbar-width: none; }
+  .uc-chips::-webkit-scrollbar { display: none; }
+  .uc-chip {
+    flex: none; height: 24px; padding: 0 9px; border-radius: 12px; border: 1px solid var(--uc-line);
+    background: var(--uc-soft); color: var(--uc-muted); font: 12px/22px "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default;
+  }
+  .uc-chip:hover { border-color: #9cc6ee; color: var(--uc-num); }
+  .uc-chip.on { background: var(--uc-tint); border-color: #9cc6ee; color: var(--uc-num); font-weight: 600; }
+  #ucBody { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 14px 10px; }
+  .uc-duo { display: flex; align-items: stretch; gap: 8px; padding: 4px 0 10px; }
+  .uc-side { flex: 1; min-width: 0; border: 1px solid var(--uc-input); border-radius: 8px; background: var(--uc-card); padding: 7px 10px 8px; }
+  .uc-side .cap { font-size: 11px; color: var(--uc-muted); margin-bottom: 2px; }
+  .uc-side input.big, .uc-side .big {
+    width: 100%; border: 0; outline: 0; background: transparent; padding: 0; margin: 0;
+    font: 600 20px/1.35 Consolas, "DejaVu Sans Mono", monospace; color: var(--uc-ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .uc-side input.big { height: 27px; }
+  .uc-side.to { background: var(--uc-tint); border-color: #9cc6ee; }
+  .uc-side.to .big { color: var(--uc-num); }
+  .uc-side .un { margin-top: 4px; }
+  .uc-side select {
+    -webkit-appearance: none; appearance: none; width: 100%; height: 20px; border: 0; outline: 0; padding: 0 20px 0 0;
+    background: transparent; color: var(--fg); font: 12.5px "Microsoft YaHei", "Segoe UI", sans-serif; cursor: pointer;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='6'><path d='M0 0l4.5 5L9 0z' fill='%236b7a88'/></svg>");
+    background-repeat: no-repeat; background-position: right 2px center;
+  }
+  .uc-swap { flex: none; width: 28px; border: 0; background: transparent; color: #43657f; font-size: 17px; cursor: default; border-radius: 4px; }
+  .uc-swap:hover { background: var(--hover); }
+  .uc-proc { border: 1px solid var(--uc-line); border-radius: 8px; background: var(--uc-soft); padding: 7px 10px 8px; margin-bottom: 9px; }
+  .uc-proc .ttl { font-size: 11px; color: var(--uc-muted); letter-spacing: .4px; margin-bottom: 3px; }
+  .uc-step { font: 12px/1.85 Consolas, "DejaVu Sans Mono", monospace; color: var(--uc-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .uc-step .c { color: var(--uc-muted); font-size: 11px; margin-right: 6px; }
+  .uc-step em { font-style: normal; color: var(--uc-em); font-weight: 600; }
+  .uc-tgt { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; padding-bottom: 2px; }
+  .uc-tgt .lbl { font-size: 11px; color: var(--uc-muted); margin-right: 2px; }
+  .uc-tgt .uc-chip { height: 26px; line-height: 24px; }
+  .uc-foot { flex: none; display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 14px; border-top: 1px solid var(--uc-line); background: var(--uc-soft); font-size: 11.5px; color: var(--uc-muted); }
+  #ucFootTxt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .uc-btn { height: 26px; padding: 0 12px; border-radius: 5px; border: 1px solid #c5d0dc; background: #fff; color: #2c3e50; font: 12px "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default; flex: none; }
+  .uc-btn:hover { background: #eef4fb; border-color: #9cc6ee; }
+  .uc-btn.acc { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
+  .uc-btn.acc:hover { filter: brightness(1.08); background: var(--accent); }
+  .uc-btn:active { filter: brightness(.94); }
+  html[data-theme="dark"] .uc-btn:not(.acc) { background: #323941; border-color: #4c5864; color: #e6edf5; }
+  html[data-theme="dark"] .uc-btn:not(.acc):hover { background: #3b4550; }
 </style>
 </head>
 <body>
 <div id="topbar">
   <span id="title">计算表格</span>
   <span id="status"></span>
+  <button id="convBtn" type="button" title="单位换算（有限元常用单位）" aria-label="单位换算">
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
+  </button>
   <button id="newBtn" type="button" title="新建空白表格（清空当前表格内容）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5h6l4 4v9H3z"/><path d="M9 1.5v4h4"/></svg>
     <span>新建</span>
@@ -1413,6 +1490,353 @@
   document.addEventListener('focusout', function (e) {
     if (isOurEditable(e.target)) imeComposing = false;
   }, true);
+
+  /* ---------- 单位换算（方案 B：双栏工作台 + 换算过程三步 + 快速目标） ---------- */
+  (function () {
+    var UC_KEY = 'excelcalc_unitconv_v1';
+    // 系数 = 该单位相对基准单位的数值（温度单独按仿射公式处理）
+    var CATS = [
+      { name: '力', units: [['kN', 1000], ['N', 1], ['MN', 1e6], ['kgf', 9.80665], ['tf', 9806.65], ['lbf', 4.4482216152605], ['kip', 4448.2216152605]] },
+      { name: '长度', units: [['mm', 0.001], ['m', 1], ['cm', 0.01], ['ft', 0.3048], ['in', 0.0254]] },
+      { name: '应力/模量', units: [['MPa', 1e6], ['GPa', 1e9], ['Pa', 1], ['kPa', 1e3], ['N/mm²', 1e6], ['kgf/cm²', 98066.5], ['bar', 1e5], ['psi', 6894.757293168361], ['ksi', 6894757.293168361]] },
+      { name: '质量', units: [['t', 1000], ['kg', 1], ['g', 0.001], ['lb', 0.45359237]] },
+      { name: '密度', units: [['t/m³', 1000], ['kg/m³', 1], ['g/cm³', 1000], ['lb/ft³', 16.01846337396014]] },
+      { name: '弯矩/扭矩', units: [['kN·m', 1000], ['N·m', 1], ['tf·m', 9806.65], ['kip·ft', 1355.8179483314004], ['lbf·ft', 1.3558179483314004]] },
+      { name: '线荷载', units: [['kN/m', 1000], ['tf/m', 9806.65], ['N/mm', 1000], ['kgf/m', 9.80665], ['kip/ft', 14593.902937206364], ['lbf/ft', 14.593902937206364]] },
+      { name: '面积', units: [['mm²', 1e-6], ['cm²', 1e-4], ['m²', 1], ['in²', 0.00064516], ['ft²', 0.09290304]] },
+      { name: '惯性矩', units: [['mm⁴', 1e-12], ['cm⁴', 1e-8], ['m⁴', 1], ['in⁴', 4.162314256e-7]] },
+      { name: '截面模量', units: [['mm³', 1e-9], ['cm³', 1e-6], ['m³', 1], ['in³', 1.6387064e-5]] },
+      { name: '温度', affine: true, units: [['°C', 1], ['°F', 1], ['K', 1]] },
+      { name: '角度', units: [['°', Math.PI / 180], ['rad', 1]] }
+    ];
+
+    function num(v, sig) {
+      if (!isFinite(v)) return '—';
+      if (v === 0) return '0';
+      sig = sig || 6;
+      var a = Math.abs(v);
+      if (a >= 1e12 || a < 1e-4) {
+        var e = v.toExponential(sig - 1).split('e');
+        var mant = e[0].replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+        return mant + 'e' + e[1].replace('+', '');
+      }
+      var s = v.toPrecision(sig);
+      if (s.indexOf('e') >= 0) return s;
+      var neg = s.charAt(0) === '-';
+      if (neg) s = s.slice(1);
+      var p = s.split('.');
+      if (p[1]) p[1] = p[1].replace(/0+$/, '');
+      var ip = p[0].replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0');
+      return (neg ? '-' : '') + ip + (p[1] ? '.' + p[1] : '');
+    }
+    function parseVal(s) {
+      s = String(s == null ? '' : s);
+      var out = '';
+      for (var i = 0; i < s.length; i++) {
+        var c = s.charAt(i), code = c.charCodeAt(0);
+        if (code >= 0xFF10 && code <= 0xFF19) out += String.fromCharCode(code - 0xFEE0);
+        else if (c === '．' || c === '。') out += '.';
+        else if (c === '－') out += '-';
+        else if (c === '＋') out += '+';
+        else if (c === ',' || c === '，' || c === '_' || c === ' ' || c === '\u00a0' || c === '\u2009' || c === '\u3000') continue;
+        else out += c;
+      }
+      if (out === '') return null;
+      var n = Number(out);
+      return isFinite(n) ? n : null;
+    }
+    function toC(u, x) { return u === '°F' ? (x - 32) * 5 / 9 : (u === 'K' ? x - 273.15 : x); }
+    function fromC(u, c) { return u === '°F' ? c * 9 / 5 + 32 : (u === 'K' ? c + 273.15 : c); }
+
+    var mem = {}, last = null;
+    try { last = JSON.parse(localStorage.getItem(UC_KEY) || 'null'); } catch (e) { last = null; }
+
+    var ov = document.createElement('div');
+    ov.id = 'ucOv';
+    // 纯静态骨架，无外部数据
+    ov.innerHTML =
+      '<div id="ucDlg" role="dialog" aria-modal="true" aria-labelledby="ucTitle">' +
+        '<div class="uc-head"><span class="t" id="ucTitle">单位换算</span><span class="s">有限元常用</span>' +
+          '<button type="button" class="uc-x" id="ucClose" title="关闭 (Esc)">✕</button></div>' +
+        '<div class="uc-chips" id="ucCats"></div>' +
+        '<div id="ucBody">' +
+          '<div class="uc-duo">' +
+            '<div class="uc-side"><div class="cap">从</div>' +
+              '<input class="big" id="ucVal" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="输入数值">' +
+              '<div class="un"><select id="ucFrom" aria-label="源单位"></select></div></div>' +
+            '<button type="button" class="uc-swap" id="ucSwap" title="交换单位">⇄</button>' +
+            '<div class="uc-side to"><div class="cap">到</div><div class="big" id="ucOut">—</div>' +
+              '<div class="un"><select id="ucTo" aria-label="目标单位"></select></div></div>' +
+          '</div>' +
+          '<div class="uc-proc"><div class="ttl">换算过程</div><div id="ucSteps"></div></div>' +
+          '<div class="uc-tgt" id="ucTgt"></div>' +
+        '</div>' +
+        '<div class="uc-foot"><span id="ucFootTxt"></span>' +
+          '<button type="button" class="uc-btn" id="ucCopy">复制</button>' +
+          '<button type="button" class="uc-btn acc" id="ucFill">填入单元格</button></div>' +
+      '</div>';
+    document.body.appendChild(ov);
+
+    var dlg = document.getElementById('ucDlg');
+    var valEl = document.getElementById('ucVal'), outEl = document.getElementById('ucOut');
+    var fromSel = document.getElementById('ucFrom'), toSel = document.getElementById('ucTo');
+    var catsEl = document.getElementById('ucCats'), stepsEl = document.getElementById('ucSteps');
+    var tgtEl = document.getElementById('ucTgt'), footTxt = document.getElementById('ucFootTxt');
+    var curCat = 0, curOut = null;
+
+    function cat() { return CATS[curCat]; }
+    function unitFactor(c, u) {
+      for (var i = 0; i < c.units.length; i++) if (c.units[i][0] === u) return c.units[i][1];
+      return 1;
+    }
+    function findUnit(label) {
+      if (!label) return null;
+      label = String(label).trim();
+      for (var i = 0; i < CATS.length; i++) {
+        for (var j = 0; j < CATS[i].units.length; j++) {
+          if (CATS[i].units[j][0] === label) return { cat: i, unit: label };
+        }
+      }
+      return null;
+    }
+
+    function renderCats() {
+      catsEl.innerHTML = '';
+      CATS.forEach(function (c, i) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'uc-chip' + (i === curCat ? ' on' : '');
+        b.textContent = c.name;
+        b.addEventListener('click', function () { switchCat(i); });
+        catsEl.appendChild(b);
+      });
+      var onChip = catsEl.querySelector('.on');
+      if (onChip) catsEl.scrollLeft = Math.max(0, onChip.offsetLeft - (catsEl.clientWidth - onChip.offsetWidth) / 2);
+    }
+    function renderTargets() {
+      var c = cat(), from = fromSel.value;
+      tgtEl.innerHTML = '';
+      var lbl = document.createElement('span'); lbl.className = 'lbl'; lbl.textContent = '快速目标'; tgtEl.appendChild(lbl);
+      c.units.forEach(function (u) {
+        if (u[0] === from) return;
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'uc-chip' + (u[0] === toSel.value ? ' on' : '');
+        b.textContent = u[0];
+        b.addEventListener('click', function () { toSel.value = u[0]; remember(); convert(); });
+        tgtEl.appendChild(b);
+      });
+    }
+    function switchCat(i, fromU, toU) {
+      curCat = i;
+      var c = cat();
+      var opts = c.units.map(function (u) { return u[0]; });
+      fromSel.innerHTML = '';
+      toSel.innerHTML = '';
+      opts.forEach(function (u) {
+        var o1 = document.createElement('option'); o1.value = u; o1.textContent = u; fromSel.appendChild(o1);
+        var o2 = document.createElement('option'); o2.value = u; o2.textContent = u; toSel.appendChild(o2);
+      });
+      var m = mem[c.name] || {};
+      var f = fromU || m.from || opts[0];
+      if (opts.indexOf(f) < 0) f = opts[0];
+      var t = toU || m.to || opts[1] || opts[0];
+      if (opts.indexOf(t) < 0) t = opts[1] || opts[0];
+      if (t === f && opts.length > 1) {
+        for (var k = 0; k < opts.length; k++) {
+          if (c.affine || unitFactor(c, opts[k]) !== unitFactor(c, f)) { t = opts[k]; break; }
+        }
+        if (t === f) t = opts[(opts.indexOf(f) + 1) % opts.length];
+      }
+      fromSel.value = f; toSel.value = t;
+      renderCats();
+      renderTargets();
+      remember();
+      convert();
+    }
+    function remember() {
+      var c = cat();
+      mem[c.name] = { from: fromSel.value, to: toSel.value };
+      try { localStorage.setItem(UC_KEY, JSON.stringify({ cat: curCat, from: fromSel.value, to: toSel.value })); } catch (e) {}
+    }
+
+    function stepLine(label, segs) {
+      var d = document.createElement('div'); d.className = 'uc-step';
+      var s = document.createElement('span'); s.className = 'c'; s.textContent = label; d.appendChild(s);
+      segs.forEach(function (seg) {
+        if (Array.isArray(seg)) {
+          var em = document.createElement('em'); em.textContent = seg[0]; d.appendChild(em);
+        } else {
+          d.appendChild(document.createTextNode(seg));
+        }
+      });
+      stepsEl.appendChild(d);
+    }
+    function convert() {
+      var c = cat(), from = fromSel.value, to = toSel.value;
+      renderTargets();
+      var x = parseVal(valEl.value);
+      stepsEl.innerHTML = '';
+      if (x === null) {
+        outEl.textContent = '—';
+        footTxt.textContent = '';
+        curOut = null;
+        stepLine('提示', ['请输入数字，例如 850 或 1.25e3']);
+        return;
+      }
+      var out;
+      if (c.affine) {
+        var cel = toC(from, x);
+        out = fromC(to, cel);
+        if (from === to) {
+          stepLine('单位相同', [num(x, 10) + ' ' + from + ' = ' + num(out, 6) + ' ' + to]);
+        } else {
+          if (from !== '°C') {
+            var segs1;
+            if (from === '°F') segs1 = [num(x, 8) + ' − 32 = ', [num(x - 32, 8) + ' °F'], '　→ ×5/9 = ', [num(cel, 8) + ' °C']];
+            else segs1 = [num(x, 8) + ' − 273.15 = ', [num(cel, 8) + ' °C']];
+            stepLine('① 化到 °C', segs1);
+          }
+          if (to !== '°C') {
+            var segs2;
+            if (to === '°F') segs2 = [num(cel, 8) + ' × 9/5 + 32 = ', [num(out, 6) + ' °F']];
+            else segs2 = [num(cel, 8) + ' + 273.15 = ', [num(out, 6) + ' K']];
+            stepLine(from !== '°C' ? '② 换到 ' + to : '① 换到 ' + to, segs2);
+          }
+          if (to === '°C' && from !== '°C') {
+            // 结果已在 ① 的最后一段
+          }
+        }
+      } else {
+        var f1 = unitFactor(c, from), f2 = unitFactor(c, to);
+        var ratio = f1 / f2;
+        out = x * ratio;
+        if (from === to) {
+          stepLine('单位相同', ['数值不变：' + num(x, 8) + ' ' + from]);
+        } else {
+          stepLine('① 取系数', ['1 ' + from + ' = ' + num(ratio, 8) + ' ' + to]);
+          stepLine('② 相乘', [num(x, 8) + ' × ' + num(ratio, 8) + ' = ', [num(out, 6)]]);
+          stepLine('③ 写回', [num(out, 6) + ' ' + to]);
+        }
+      }
+      curOut = out;
+      outEl.textContent = num(out, 6);
+      outEl.title = num(out, 12) + ' ' + to;
+      footTxt.textContent = num(x, 8) + ' ' + from + ' = ' + num(out, 6) + ' ' + to;
+    }
+
+    function persist() { remember(); }
+    fromSel.addEventListener('change', function () {
+      if (fromSel.value === toSel.value) {
+        // 源与目标相同则把目标挪到下一个不同系数的单位
+        var c = cat(), opts = c.units.map(function (u) { return u[0]; });
+        for (var k = 0; k < opts.length; k++) {
+          if (opts[k] !== fromSel.value && (c.affine || unitFactor(c, opts[k]) !== unitFactor(c, fromSel.value))) { toSel.value = opts[k]; break; }
+        }
+      }
+      persist(); convert();
+    });
+    toSel.addEventListener('change', function () { persist(); convert(); });
+    valEl.addEventListener('input', convert);
+    document.getElementById('ucSwap').addEventListener('click', function () {
+      var a = fromSel.value; fromSel.value = toSel.value; toSel.value = a;
+      persist(); convert();
+    });
+
+    function status(text, err) { setStatus(text, err); }
+    function closeDialog() { ov.style.display = 'none'; }
+    function openDialog() {
+      // 取当前选中格：数值带进输入框；右/左邻格的单位文字用来预选分类与源单位
+      var sel = rcGetSel(), prefill = null, hint = null;
+      if (sel) {
+        var v = luckysheet.getCellValue(sel.r0, sel.c0);
+        if (typeof v === 'number' && isFinite(v)) prefill = v;
+        else if (typeof v === 'string') { var pv = parseVal(v); if (pv !== null) prefill = pv; }
+        var nb = [sel.c1 + 1, sel.c0 - 1];
+        for (var i = 0; i < nb.length && !hint; i++) {
+          var sv = null;
+          try { sv = luckysheet.getCellValue(sel.r0, nb[i]); } catch (e2) {}
+          if (typeof sv === 'string' || typeof sv === 'number') hint = findUnit(String(sv));
+        }
+      }
+      var ci = (last && typeof last.cat === 'number' && CATS[last.cat]) ? last.cat : 0;
+      if (hint) ci = hint.cat;
+      curCat = ci;
+      var c = cat();
+      var opts = c.units.map(function (u) { return u[0]; });
+      var m = mem[c.name] || {};
+      var f = hint ? hint.unit : ((last && last.from && opts.indexOf(last.from) >= 0) ? last.from : (m.from || opts[0]));
+      var t = (last && last.to && opts.indexOf(last.to) >= 0) ? last.to : (m.to || opts[1] || opts[0]);
+      if (t === f) t = opts[1] || opts[0];
+      valEl.value = prefill === null ? (valEl.value && parseVal(valEl.value) !== null ? valEl.value : '1') : String(prefill);
+      ov.style.display = 'flex';
+      switchCat(ci, f, t);
+      try { valEl.focus(); valEl.select(); } catch (e) {}
+    }
+    function fillCell() {
+      var c = cat(), to = toSel.value;
+      if (curOut === null) { status('没有可填入的数值', true); return; }
+      var sel = rcGetSel();
+      if (!sel) { status('请先选中一个单元格', true); return; }
+      var v = Number(curOut.toPrecision(12));
+      try {
+        luckysheet.setCellValue(sel.r0, sel.c0, v);
+        save();
+      } catch (e) { status('填入失败：' + (e && e.message ? e.message : e), true); return; }
+      closeDialog();
+      status('已填入 ' + to);
+    }
+    function copyResult() {
+      if (curOut === null) return;
+      var plain = String(Number(curOut.toPrecision(12)));
+      function ok() { status('已复制 ' + toSel.value); }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(plain).then(ok, function () { fallbackCopy(plain, ok); });
+          return;
+        }
+      } catch (e) {}
+      fallbackCopy(plain, ok);
+    }
+    function fallbackCopy(text, ok) {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text; ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+        document.body.appendChild(ta); ta.select();
+        var done = document.execCommand && document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (done) { ok(); return; }
+      } catch (e) {}
+      status('复制失败，请手动选中结果复制', true);
+    }
+
+    document.getElementById('ucClose').addEventListener('click', closeDialog);
+    document.getElementById('ucFill').addEventListener('click', fillCell);
+    document.getElementById('ucCopy').addEventListener('click', copyResult);
+    ov.addEventListener('click', function (e) { if (e.target === ov) closeDialog(); });
+    ov.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+    ov.addEventListener('contextmenu', function (e) { e.stopPropagation(); });
+    dlg.addEventListener('keydown', function (e) {
+      e.stopPropagation();
+      var kc = e.keyCode || e.which;
+      if (kc === 27) { e.preventDefault(); closeDialog(); }
+      else if (kc === 13) { e.preventDefault(); fillCell(); }
+    });
+    // 捕获阶段拦下 Escape（焦点可能不在弹窗里）
+    document.addEventListener('keydown', function (e) {
+      if (ov.style.display !== 'flex') return;
+      if ((e.keyCode || e.which) === 27) { e.preventDefault(); closeDialog(); }
+    }, true);
+
+    document.getElementById('convBtn').addEventListener('click', openDialog);
+    window.__ucConvert = function (v, from, to) {
+      var a = findUnit(from), b = findUnit(to);
+      if (!a || !b || a.cat !== b.cat) return null;
+      switchCat(a.cat, a.unit, b.unit);
+      valEl.value = String(v); convert(); return curOut;
+    };
+    window.__ucOpen = openDialog;
+  })();
 
   /* ---------- 宿主联动：主题同步 / 尺寸变化重排 ---------- */
   if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
