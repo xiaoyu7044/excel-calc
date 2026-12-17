@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v4.2</title>
+<title>Excel 计算器 v4.3</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -112,6 +112,12 @@
   }
   .calc-rc-btn:hover { background: #e8f1fb; border-color: #1d6bb8; color: #14508f; }
   .calc-rc-btn:active { background: #d7e7f8; }
+  .calc-rc-btn.on { background: #1d6bb8; border-color: #1d6bb8; color: #fff; }
+  #calc-rc-fmt { display: flex; gap: 4px; padding: 0 8px 6px; box-sizing: border-box; }
+  #calc-rc-pal { display: flex; flex-wrap: wrap; gap: 3px; padding: 0 8px 6px; box-sizing: border-box; width: 200px; }
+  .calc-rc-sw { width: 20px; height: 20px; padding: 0; border: 1px solid #b8c4d0; border-radius: 3px; cursor: pointer; box-sizing: border-box; }
+  .calc-rc-sw:hover { outline: 2px solid #1d6bb8; }
+  .calc-rc-sw-none { background: #fff; color: #c0392b; font: 13px/16px Arial, sans-serif; }
 
   /* 图片批注：借 Luckysheet 批注层（#luckysheet-postil-showBoxs）显示剪贴板图片 */
   #luckysheet-postil-showBoxs .calc-img-note .luckysheet-postil-show-main {
@@ -204,7 +210,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v4.2">计算表格</span>
+  <span id="title" title="Excel 计算器 v4.3">计算表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -559,6 +565,19 @@
       noteBuildBox(r, c);
     }
   }
+  function rcIsMerged(sel) {
+    try {
+      var mc = (luckysheet.getSheet().config || {}).merge || {};
+      var k = mc[sel.r0 + '_' + sel.c0];
+      return !!(k && k.r === sel.r0 && k.c === sel.c0 && k.rs === (sel.r1 - sel.r0 + 1) && k.cs === (sel.c1 - sel.c0 + 1));
+    } catch (e) { return false; }
+  }
+  function updateRcMergeLabel() {
+    var b = document.getElementById('calc-rc-merge');
+    var sel = rcGetSel();
+    if (!b || !sel) return;
+    b.textContent = rcIsMerged(sel) ? '取消合并' : '合并';
+  }
   function installRightClickMenu() {
     var menu = document.getElementById('luckysheet-rightclick-menu');
     if (!menu || document.getElementById('calc-rc-quick')) return;
@@ -583,6 +602,67 @@
         rcPaste();
       }
     });
+    // 格式：底色 / 字色 / 合并
+    var fmt = document.createElement('div');
+    fmt.id = 'calc-rc-fmt';
+    fmt.className = 'luckysheet-mousedown-cancel';
+    fmt.innerHTML = '<button type="button" id="calc-rc-bg" class="calc-rc-btn luckysheet-mousedown-cancel">底色</button>' +
+                    '<button type="button" id="calc-rc-fc" class="calc-rc-btn luckysheet-mousedown-cancel">字色</button>' +
+                    '<button type="button" id="calc-rc-merge" class="calc-rc-btn luckysheet-mousedown-cancel">合并</button>';
+    menu.insertBefore(fmt, row.nextSibling);
+    var pal = document.createElement('div');
+    pal.id = 'calc-rc-pal';
+    pal.className = 'luckysheet-mousedown-cancel';
+    pal.style.display = 'none';
+    var COLORS = ['#000000', '#7f7f7f', '#c00000', '#ff0000', '#ffc000', '#ffff00', '#92d050', '#00b050', '#00b0f0', '#0070c0', '#002060', '#7030a0'];
+    pal.innerHTML = COLORS.map(function (c) {
+      return '<button type="button" class="calc-rc-sw luckysheet-mousedown-cancel" data-c="' + c + '" style="background:' + c + '" title="' + c + '"></button>';
+    }).join('') + '<button type="button" class="calc-rc-sw calc-rc-sw-none luckysheet-mousedown-cancel" data-c="" title="无填充 / 默认字色">×</button>';
+    menu.insertBefore(pal, fmt.nextSibling);
+    var mode = null;
+    function setMode(m) {
+      if (mode === m) { mode = null; pal.style.display = 'none'; } else { mode = m; pal.style.display = 'flex'; }
+      fmt.querySelector('#calc-rc-bg').classList.toggle('on', mode === 'bg');
+      fmt.querySelector('#calc-rc-fc').classList.toggle('on', mode === 'fc');
+    }
+    fmt.addEventListener('click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('button') : null;
+      if (!b) return;
+      e.preventDefault(); e.stopPropagation();
+      if (b.id === 'calc-rc-bg') setMode('bg');
+      else if (b.id === 'calc-rc-fc') setMode('fc');
+      else if (b.id === 'calc-rc-merge') {
+        var sel = rcGetSel();
+        if (!sel) return;
+        try {
+          if (rcIsMerged(sel)) { luckysheet.cancelRangeMerge(); setStatus('已取消合并'); }
+          else { luckysheet.setRangeMerge('all'); setStatus('已合并单元格'); }
+          save();
+        } catch (err) { setStatus('合并失败：' + (err && err.message ? err.message : err), true); }
+        setMode(null); menu.style.display = 'none';
+      }
+    });
+    pal.addEventListener('click', function (e) {
+      var sw = e.target && e.target.closest ? e.target.closest('.calc-rc-sw') : null;
+      if (!sw || !mode) return;
+      e.preventDefault(); e.stopPropagation();
+      var color = sw.getAttribute('data-c') || '';
+      var m = mode;
+      try {
+        if (color === '') {
+          luckysheet.setRangeFormat(m, m === 'bg' ? '' : '#000000');
+        } else {
+          luckysheet.setRangeFormat(m, color);
+        }
+        save();
+        setStatus((m === 'bg' ? (color ? '已设置底色 ' : '已清除底色') : (color ? '已设置字色 ' : '已恢复默认字色')) + color);
+      } catch (err) { setStatus('设置颜色失败：' + (err && err.message ? err.message : err), true); }
+      setMode(null); menu.style.display = 'none';
+    });
+    document.addEventListener('contextmenu', function () {
+      setTimeout(updateRcMergeLabel, 30);
+      setTimeout(updateRcMergeLabel, 120);
+    }, true);
   }
   /* ---------- 筛选修正 ----------
    * 1) 右键「筛选选区」：Luckysheet 会把选区扩到整块数据，并顺手把滚动条滚到末行
@@ -1701,7 +1781,8 @@
     function remember() {
       var c = cat();
       mem[c.name] = { from: fromSel.value, to: toSel.value };
-      try { localStorage.setItem(UC_KEY, JSON.stringify({ cat: curCat, from: fromSel.value, to: toSel.value })); } catch (e) {}
+      last = { cat: curCat, from: fromSel.value, to: toSel.value };
+      try { localStorage.setItem(UC_KEY, JSON.stringify(last)); } catch (e) {}
     }
 
     function stepLine(label, segs) {
@@ -1796,8 +1877,7 @@
         var v = luckysheet.getCellValue(sel.r0, sel.c0);
         if (typeof v === 'number' && isFinite(v)) prefill = v;
         else if (typeof v === 'string') { var pv = parseVal(v); if (pv !== null) prefill = pv; }
-        // 单位文字可能在右侧/左侧（横排），也可能在下方/上方（竖排，如 1 / m / 100 / cm）
-        var nb = [[sel.r0, sel.c1 + 1], [sel.r0, sel.c0 - 1], [sel.r1 + 1, sel.c0], [sel.r0 - 1, sel.c0]];
+        var nb = [[sel.r0, sel.c1 + 1], [sel.r0, sel.c0 - 1]];
         for (var i = 0; i < nb.length && !hint; i++) {
           var sv = null;
           try { sv = luckysheet.getCellValue(nb[i][0], nb[i][1]); } catch (e2) {}
@@ -1843,7 +1923,7 @@
       try {
         fml = convertFormula(x, from, to);
         luckysheet.setCellValue(r, col, fml);
-        luckysheet.setCellValue(r + 1, col, to);   // 单位文字写在结果格正下方（竖排）
+        luckysheet.setCellValue(r, col + 1, to);   // 单位文字写在结果格右邻格（数字后面）
         save();
       } catch (e) { status('填入失败：' + (e && e.message ? e.message : e), true); return; }
       closeDialog();
