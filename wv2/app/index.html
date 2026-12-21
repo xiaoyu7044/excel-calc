@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.7</title>
+<title>Excel 计算器 v5.8</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -279,7 +279,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.7">表格</span>
+  <span id="title" title="Excel 计算器 v5.8">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -1851,6 +1851,7 @@
       cfg.merge[r1 + '_' + c1] = { r: r1, c: c1, rs: rs, cs: cs };
     });
 
+    var calcChain = [];   // 公式单元格登记到 Luckysheet 计算链，打开即重算（否则无缓存值的公式只显示 0）
     var covered = {};
     Object.keys(cfg.merge).forEach(function (k) {
       var m = cfg.merge[k];
@@ -1914,11 +1915,12 @@
         } else if (cfg.merge[mk]) {
           var mm = cfg.merge[mk];
           v = {};
-          if (cell) fillCell(v, cell, R, C);
+          if (cell) { fillCell(v, cell, R, C); if (cell.f) calcChain.push({ r: R, c: C, index: String(idx) }); }
           v.mc = { r: mm.r, c: mm.c, rs: mm.rs, cs: mm.cs };
         } else if (cell) {
           v = {};
           fillCell(v, cell, R, C);
+          if (cell.f) calcChain.push({ r: R, c: C, index: String(idx) });
         }
         if (v) celldata.push({ r: R, c: C, v: v });
       }
@@ -1947,6 +1949,7 @@
       row: Math.max(100, Math.min(rng.e.r + 21, OPEN_MAX_ROWS + 20)),
       column: Math.max(26, Math.min(rng.e.c + 6, OPEN_MAX_COLS + 20)),
       celldata: celldata,
+      calcChain: calcChain,
       config: cfg,
       defaultRowHeight: 20,
       defaultColWidth: 73,
@@ -2872,7 +2875,7 @@
       updMsg.appendChild(bb);
       updMsg.appendChild(document.createTextNode(' 已发布，是否现在更新？'));
       if (c) {
-        /* v5.7：服务器 latest 接口带来的更新内容（notes_b64 解码后每行一条） */
+        /* v5.8：服务器 latest 接口带来的更新内容（notes_b64 解码后每行一条） */
         var nt = document.createElement('div');
         nt.className = 'u-notes';
         var nh = document.createElement('div');

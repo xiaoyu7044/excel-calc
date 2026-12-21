@@ -86,6 +86,7 @@ typedef struct {
     COLORREF hover;        /* 按钮悬停底色（任务栏按钮同款） */
     COLORREF accent;       /* 系统强调色 */
     COLORREF ok;           /* 「已复制」提示 */
+    COLORREF err;          /* 算式/换算出错时的结果文字 */
     COLORREF panel_bg;
     COLORREF panel_border;
 } Theme;
@@ -283,6 +284,7 @@ static void theme_load(void) {
         t.border = RGB(56, 56, 56);
         t.hover = RGB(58, 58, 58);
         t.ok = RGB(108, 203, 95);
+        t.err = RGB(255, 138, 128);
         t.panel_bg = RGB(32, 32, 32);
         t.panel_border = RGB(72, 72, 72);
     } else {
@@ -294,6 +296,7 @@ static void theme_load(void) {
         t.border = RGB(216, 216, 216);
         t.hover = RGB(229, 229, 229);
         t.ok = RGB(16, 124, 16);
+        t.err = RGB(185, 28, 28);
         t.panel_bg = RGB(243, 243, 243);
         t.panel_border = RGB(200, 200, 200);
     }
@@ -350,6 +353,7 @@ static void bar_colors_from_taskbar(COLORREF l, COLORREF r) {
     g_theme.edit_border = mix_color(g_theme.edit_bg, g_theme.text, 16);
     g_theme.border = g_theme.edit_border;
     g_theme.ok = g_theme.dark ? RGB(108, 203, 95) : RGB(16, 124, 16);
+    g_theme.err = g_theme.dark ? RGB(255, 138, 128) : RGB(185, 28, 28);
     g_theme.panel_bg = g_theme.dark ? RGB(32, 32, 32) : RGB(243, 243, 243);
     g_theme.panel_border = g_theme.dark ? RGB(72, 72, 72) : RGB(200, 200, 200);
 }
@@ -1364,7 +1368,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.7"
+#define APP_VERSION L"5.8"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -1379,7 +1383,7 @@ typedef struct {
     wchar_t ver[32];
     wchar_t url[1024];
     wchar_t sha[80];
-    wchar_t notes[1024];   /* v5.7：该版本更新内容（来自 /latest 的 notes_b64） */
+    wchar_t notes[1024];   /* v5.8：该版本更新内容（来自 /latest 的 notes_b64） */
 } UpdInfo;
 static UpdInfo g_upd;
 static int g_upd_have = 0;
@@ -2314,7 +2318,7 @@ static void cfg_save_dword(const wchar_t *name, DWORD v) {
     RegCloseKey(k);
 }
 
-/* ---------- v5.7：底栏结果格式 / 计算历史 / 实时预览 ---------- */
+/* ---------- v5.8：底栏结果格式 / 计算历史 / 实时预览 ---------- */
 static void fmt_num_str(double v, wchar_t *out, int cap, int group) {
     wchar_t raw[64];
     if (cap <= 0) return;
@@ -2996,7 +3000,7 @@ static void do_copy(void) {
     InvalidateRect(g_bar, NULL, FALSE);
 }
 
-/* ---------- v5.7：底栏内联单位换算（10 m to mm → 结果） ---------- */
+/* ---------- v5.8：底栏内联单位换算（10 m to mm → 结果） ---------- */
 #define UC_MAX 240
 typedef struct { wchar_t name[24]; double mul, add; int cat; } UcUnit;
 typedef struct { wchar_t name[40]; int first, count; } UcCat;
@@ -3552,7 +3556,8 @@ static void bar_paint(HDC dc, int w, int h) {
 
     /* 结果文字：单行在输入框内右侧；双行独占输入框下方一行（左对齐） */
     if (g.has_res) {
-        SetTextColor(dc, accent_text_color());
+        int is_err = (wcsncmp(g_result_text, L"= \u9519\u8bef", 3) == 0);   /* 「= 错误：…」用告警色 */
+        SetTextColor(dc, is_err ? g_theme.err : accent_text_color());
         RECT rr = { g.res_x, g.res_y, g.res_x + g.res_w, g.res_y + g.res_h };
         UINT align = g.rows == 2 ? DT_LEFT : DT_RIGHT;
         const wchar_t *rt = g_result_text;
@@ -4037,7 +4042,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.7");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.8");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -4093,7 +4098,7 @@ static void show_menu(void) {
     AppendMenuW(sm, MF_STRING | (g_group ? MF_CHECKED : 0), IDM_GROUP, L"\u7ed3\u679c\u5343\u5206\u4f4d\u5206\u9694");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)sm, L"\u8bbe\u7f6e");
 
-    /* v5.7：计算历史（新的在上，点一条填回输入框） */
+    /* v5.8：计算历史（新的在上，点一条填回输入框） */
     {
         HMENU hm = CreatePopupMenu();
         if (g_hist_n == 0) {
