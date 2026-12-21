@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.6</title>
+<title>Excel 计算器 v5.7</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -279,7 +279,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.6">表格</span>
+  <span id="title" title="Excel 计算器 v5.7">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -1997,13 +1997,38 @@
     });
     return out.slice(0, 8);
   }
+  /* CSV 文本解码：先严格按 UTF-8（带/不带 BOM 都行），失败按 GBK（中文 Windows 上 Excel 导出的 CSV 多为 GBK），
+     再不行返回 null 交回 SheetJS 原样处理。UTF-16 LE BOM 单独处理。 */
+  function decodeCsvText(b64) {
+    var u;
+    try {
+      var bin = atob(b64 || '');
+      u = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    } catch (e) { return null; }
+    if (typeof TextDecoder === 'undefined') return null;
+    if (u.length >= 2 && u[0] === 0xFF && u[1] === 0xFE) {
+      try { return new TextDecoder('utf-16le').decode(u.subarray(2)); } catch (e) { return null; }
+    }
+    var txt;
+    try {
+      txt = new TextDecoder('utf-8', { fatal: true }).decode(u);
+    } catch (e) {
+      try { txt = new TextDecoder('gbk').decode(u); } catch (e2) { return null; }
+    }
+    if (txt.charCodeAt(0) === 0xFEFF) txt = txt.slice(1);
+    return txt;
+  }
   window.__loadWorkbook = function (name, b64) {
     if (!window.XLSX || !window.luckysheet) { setStatus('打开组件未加载', true); return; }
     var lower = String(name || '').toLowerCase();
     var isXlsm = /\.xlsm$/.test(lower);
     try {
       setStatus('正在打开：' + name + '…');
-      var wb = XLSX.read(b64, { type: 'base64', cellFormula: true, cellNF: true, cellDates: false, cellStyles: true });
+      var csvText = /\.csv$/.test(lower) ? decodeCsvText(b64) : null;
+      var wb = csvText !== null
+        ? XLSX.read(csvText, { type: 'string', cellFormula: true, cellNF: true, cellDates: false, cellStyles: true })
+        : XLSX.read(b64, { type: 'base64', cellFormula: true, cellNF: true, cellDates: false, cellStyles: true });
       var metaAll = xlReadWorkbookMeta(b64);
       var data = workbookToLuckysheet(wb, metaAll);
       var truncated = data.some(function (s) { return s.truncated; });
@@ -2847,7 +2872,7 @@
       updMsg.appendChild(bb);
       updMsg.appendChild(document.createTextNode(' 已发布，是否现在更新？'));
       if (c) {
-        /* v5.6：服务器 latest 接口带来的更新内容（notes_b64 解码后每行一条） */
+        /* v5.7：服务器 latest 接口带来的更新内容（notes_b64 解码后每行一条） */
         var nt = document.createElement('div');
         nt.className = 'u-notes';
         var nh = document.createElement('div');

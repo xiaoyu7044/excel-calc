@@ -128,6 +128,7 @@ static UINT g_taskbar_created = 0;
 static NOTIFYICONDATAW g_nid;
 static wchar_t g_last_result[96] = L"";
 static wchar_t g_result_text[96] = L""; /* 自绘的结果文字（含「= 错误」） */
+static wchar_t g_result_echo[240] = L""; /* 算式回显：算式 = 结果（放得下才显示） */
 static wchar_t g_hist[HIST_MAX][160];   /* 计算历史：最新在前 */
 static int g_hist_n = 0;
 static int g_hist_idx = -1;             /* ↑/↓ 翻历史时的位置，-1 = 当前输入 */
@@ -472,6 +473,10 @@ static double xprimary(ExprParser *p) {
         name[n] = 0;
         if (!wcscmp(name, L"pi")) return 3.14159265358979323846;
         if (!wcscmp(name, L"e")) return 2.71828182845904523536;
+        if (!wcscmp(name, L"ans")) {
+            if (!g_last_result[0]) { xerr(p, L"还没有上次结果"); return 0; }
+            return wcstod(g_last_result, NULL);
+        }
         xskip(p);
         if (*p->s != L'(') {
             wchar_t msg[64];
@@ -521,6 +526,22 @@ static double xprimary(ExprParser *p) {
             double k = pow(10.0, floor(a[1] + 0.5));
             return floor(a[0] * k + 0.5) / k;
         }
+        if (!wcscmp(name, L"c") || !wcscmp(name, L"p")) {   /* 组合 C(n,k) / 排列 P(n,k) */
+            if (!xargc_need(p, name, na, 2, 2)) return 0;
+            double nn = a[0], kk = a[1];
+            if (nn < 0 || kk < 0 || nn != floor(nn) || kk != floor(kk) || kk > nn || nn > 170) {
+                xerr(p, L"C/P 需要 0≤k≤n≤170 的整数");
+                return 0;
+            }
+            double r = 1;
+            for (int i = 0; i < (int)kk; i++) r *= (nn - i);
+            if (!wcscmp(name, L"c")) {
+                double d = 1;
+                for (int i = 2; i <= (int)kk; i++) d *= i;
+                r /= d;
+            }
+            return r;
+        }
         if (!wcscmp(name, L"mod")) {
             if (!xargc_need(p, L"mod", na, 2, 2)) return 0;
             if (a[1] == 0) { xerr(p, L"模数不能为 0"); return 0; }
@@ -560,6 +581,16 @@ static double xprimary(ExprParser *p) {
 
 static double xpower(ExprParser *p) {
     double b = xprimary(p);
+    for (;;) {   /* 后缀阶乘：5! = 120 */
+        xskip(p);
+        if (*p->s != L'!') break;
+        p->s++;
+        if (!p->ok) return 0;
+        if (b < 0 || b != floor(b) || b > 170) { xerr(p, L"阶乘只支持 0~170 的整数"); return 0; }
+        double r = 1;
+        for (int i = 2; i <= (int)b; i++) r *= i;
+        b = r;
+    }
     xskip(p);
     if (*p->s == L'^') {
         p->s++;
@@ -1333,7 +1364,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.6"
+#define APP_VERSION L"5.7"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -1348,7 +1379,7 @@ typedef struct {
     wchar_t ver[32];
     wchar_t url[1024];
     wchar_t sha[80];
-    wchar_t notes[1024];   /* v5.6：该版本更新内容（来自 /latest 的 notes_b64） */
+    wchar_t notes[1024];   /* v5.7：该版本更新内容（来自 /latest 的 notes_b64） */
 } UpdInfo;
 static UpdInfo g_upd;
 static int g_upd_have = 0;
@@ -2283,7 +2314,7 @@ static void cfg_save_dword(const wchar_t *name, DWORD v) {
     RegCloseKey(k);
 }
 
-/* ---------- v5.6：底栏结果格式 / 计算历史 / 实时预览 ---------- */
+/* ---------- v5.7：底栏结果格式 / 计算历史 / 实时预览 ---------- */
 static void fmt_num_str(double v, wchar_t *out, int cap, int group) {
     wchar_t raw[64];
     if (cap <= 0) return;
@@ -2965,7 +2996,7 @@ static void do_copy(void) {
     InvalidateRect(g_bar, NULL, FALSE);
 }
 
-/* ---------- v5.6：底栏内联单位换算（10 m to mm → 结果） ---------- */
+/* ---------- v5.7：底栏内联单位换算（10 m to mm → 结果） ---------- */
 #define UC_MAX 240
 typedef struct { wchar_t name[24]; double mul, add; int cat; } UcUnit;
 typedef struct { wchar_t name[40]; int first, count; } UcCat;
@@ -3255,7 +3286,22 @@ static int bar_conv(const wchar_t *in, wchar_t *plain, int pcap, wchar_t *disp, 
 static void result_set(const wchar_t *t) {
     wcsncpy(g_result_text, t ? t : L"", 95);
     g_result_text[95] = 0;
+    g_result_echo[0] = 0;
     bar_layout(); /* 结果出现/消失会改变复制按钮与输入框宽度 */
+}
+
+/* 记下「算式 = 结果」回显（去首尾空格；结果区放得下才显示，否则只显示结果） */
+static void result_echo(const wchar_t *expr, const wchar_t *disp) {
+    if (!expr || !disp || !disp[0] || !expr[0]) { g_result_echo[0] = 0; return; }
+    const wchar_t *a = expr;
+    while (*a == L' ' || *a == L'\t' || *a == L'\u3000') a++;
+    size_t n = wcslen(a);
+    while (n > 0 && (a[n - 1] == L' ' || a[n - 1] == L'\t' || a[n - 1] == L'\u3000')) n--;
+    wchar_t ex[150];
+    if (n > 149) n = 149;
+    memcpy(ex, a, n * sizeof(wchar_t));
+    ex[n] = 0;
+    swprintf(g_result_echo, 240, L"%ls %ls", ex, disp);
 }
 
 static void compose_expr(const wchar_t *in, wchar_t *out, int cap) {
@@ -3298,6 +3344,7 @@ static void bar_preview(void) {
         wcsncpy(g_last_result, plain, 95);
         g_last_result[95] = 0;
         result_set(disp);
+        result_echo(expr, disp);
         return;
     }
     {   /* 不是算式：试一下内联单位换算（10 m to mm） */
@@ -3306,6 +3353,7 @@ static void bar_preview(void) {
             wcsncpy(g_last_result, cplain, 95);
             g_last_result[95] = 0;
             result_set(cdisp);
+            result_echo(in, cdisp);
         }
     }
 }
@@ -3376,6 +3424,7 @@ static void do_eval(void) {
         wcsncpy(g_last_result, plain, 95);
         g_last_result[95] = 0;
         result_set(out);   /* 先定复制按钮显隐（bar_layout），再复制高亮 */
+        result_echo(expr, out);
         hist_push(expr);
         do_copy(); /* 回车即复制结果 */
         SendMessageW(g_edit, EM_SETSEL, 0, -1); /* 选中算式，直接输入下一个数即替换 */
@@ -3385,6 +3434,7 @@ static void do_eval(void) {
             wcsncpy(g_last_result, plain, 95);
             g_last_result[95] = 0;
             result_set(out);
+            result_echo(in, out);
             hist_push(in);
             do_copy();
             SendMessageW(g_edit, EM_SETSEL, 0, -1);
@@ -3392,6 +3442,7 @@ static void do_eval(void) {
             g_last_result[0] = 0;
             swprintf(out, 128, L"= 错误：%ls", cerr[0] ? cerr : err);
             result_set(out);
+            result_echo(in, out);
         }
     }
 }
@@ -3504,7 +3555,16 @@ static void bar_paint(HDC dc, int w, int h) {
         SetTextColor(dc, accent_text_color());
         RECT rr = { g.res_x, g.res_y, g.res_x + g.res_w, g.res_y + g.res_h };
         UINT align = g.rows == 2 ? DT_LEFT : DT_RIGHT;
-        DrawTextW(dc, g_result_text, -1, &rr,
+        const wchar_t *rt = g_result_text;
+        if (g_result_echo[0]) {
+            SIZE ez;
+            if (GetTextExtentPoint32W(dc, g_result_echo, (int)wcslen(g_result_echo), &ez) &&
+                ez.cx + DP(2) <= rr.right - rr.left) {
+                rt = g_result_echo;   /* 放得下就带算式回显：算式 = 结果 */
+            }
+        }
+        if (g.rows == 2 && rt == g_result_echo) rr.left += DP(2);
+        DrawTextW(dc, rt, -1, &rr,
                   align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
 
@@ -3977,7 +4037,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.6");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.7");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -4033,7 +4093,7 @@ static void show_menu(void) {
     AppendMenuW(sm, MF_STRING | (g_group ? MF_CHECKED : 0), IDM_GROUP, L"\u7ed3\u679c\u5343\u5206\u4f4d\u5206\u9694");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)sm, L"\u8bbe\u7f6e");
 
-    /* v5.6：计算历史（新的在上，点一条填回输入框） */
+    /* v5.7：计算历史（新的在上，点一条填回输入框） */
     {
         HMENU hm = CreatePopupMenu();
         if (g_hist_n == 0) {

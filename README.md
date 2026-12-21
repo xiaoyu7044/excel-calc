@@ -3,7 +3,7 @@
 Windows 任务栏上的算式条 + 随手可开的表格面板。  
 A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
 
-- 下载 / Download: [ExcelCalc-v5.6.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
+- 下载 / Download: [ExcelCalc-v5.7.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
 - 许可证 / License: [MIT](LICENSE)
 
 ## 功能特性
@@ -14,11 +14,11 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 - 跟随系统深浅色主题与强调色（任务栏、输入框、面板同步换色）
 - 输入算式回车即算（按 `=` 也直接出结果），结果自动复制到剪贴板
 - 边输入边预览结果（停顿 0.15 秒即出），出错按回车显示具体原因（如「括号未闭合」「除以 0」「未知函数 xxx」）
-- 支持 `+ - * / % ^ ( )`、`sqrt sin cos tan sind cosd tand asin acos atan abs ln log log10 exp floor ceil round mod pow min max`、`pi`、`e`；多参数函数如 `min(3,1,2)`、`round(x,2)`、`log(8,2)`
+- 支持 `+ - * / % ^ ( )`、`sqrt sin cos tan sind cosd tand asin acos atan abs ln log log10 exp floor ceil round mod pow min max`、`pi`、`e`；多参数函数如 `min(3,1,2)`、`round(x,2)`、`log(8,2)`，另有阶乘 `5!`、组合 `C(n,k)`、排列 `P(n,k)` 和上次结果 `ans`（如 `ans*2`）
 - 百分比按计算器语义：`200*15%` = 30、`200+10%` = 220、`200-10%` = 180、`10%` = 0.1；取模用 `mod(a,b)`
 - 连算：出结果后直接输入 `+5` / `*2` / `/3` 会接着上次结果算；输入框为空按回车把上次结果填回
 - 计算历史：输入框 ↑/↓ 翻看上次算过的算式，或右键菜单「历史记录」点选填回（保存最近 20 条，重启保留）
-- 设置里可选结果有效位（10 / 12 / 15 位）和千分位分隔
+- 结果区放得下时带算式回显（`200*15% = 30`），放不下只显示结果；设置里可选结果有效位（10 / 12 / 15 位）和千分位分隔
 - 内联单位换算：`10 m to mm`、`5 in to mm`、`100 °C to °F`、`1 kip to kN`（也认 `->` 和 `→`），复用 `unitconv.json` 单位词典
 - 兼容中文输入法打出的全角符号：`× ÷ ％ ＾` 与全角括号/数字/小数点自动按半角算式计算
 - 开机启动（托盘右键菜单）、托盘图标左键开合面板
@@ -32,6 +32,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 - **保存 Excel**：导出整个工作簿为 `.xlsx`（公式、格式、列宽行高、合并单元格、批注图片、冻结窗格）；默认沿用原文件名并记住上次目录，可直接覆盖原文件或改名另存；覆盖已有文件前自动把旧文件备份为 `.bak`，保存失败会说明原因
 - **最近打开**：托盘右键菜单「最近打开」与顶栏打开按钮旁的下拉列表（最多 8 个），点击即打开
 - **拖拽打开**：把 `.xlsx / .xlsm / .xls / .csv` 拖进面板即可打开（先确认是否替换当前内容）
+- 打开 CSV 自动识别编码：UTF-8（含 BOM）/ GBK（中文 Windows 上 Excel 导出的 CSV）/ UTF-16 LE，中文不再乱码
 - **右键菜单**：撤销 / 重做、复制 / 粘贴、底色 / 字色、合并单元格、小数位（常规 / 0 / 0.0 / 0.00 / 0.000 / 0.0000 / 科学）、冻结窗格（首行 / 首列 / 首行+首列 / 取消）、导出当前工作表为 CSV
 - **选区统计**：选中区域后在右下角显示求和 / 平均 / 计数 / 最小 / 最大（超过 5 万格不统计）
 - **多工作表**：底部工作表栏常驻，`+` 新增工作表，右键标签可重命名 / 复制 / 删除
@@ -46,7 +47,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 ## 安装使用
 
-1. 解压发布包 `ExcelCalc-v5.6.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
+1. 解压发布包 `ExcelCalc-v5.7.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
 2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
 3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
 
