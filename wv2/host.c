@@ -1446,16 +1446,6 @@ static int bar_place_calc(HWND tb, BarPlace *p) {
     return 1;
 }
 
-static int overlay_rect(HWND tb, RECT *out) {
-    BarPlace p;
-    if (!bar_place_calc(tb, &p)) return 0;
-    out->left = p.x;
-    out->right = p.x + p.w;
-    out->top = p.top;
-    out->bottom = p.bottom;
-    return 1;
-}
-
 /* 应用落位并记住（侧/x 变化才写注册表） */
 static void overlay_apply_rect(const RECT *r, const BarPlace *p) {
     if (!g_bar) return;
