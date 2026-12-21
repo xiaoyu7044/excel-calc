@@ -1368,7 +1368,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.8"
+#define APP_VERSION L"5.9"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -1383,7 +1383,7 @@ typedef struct {
     wchar_t ver[32];
     wchar_t url[1024];
     wchar_t sha[80];
-    wchar_t notes[1024];   /* v5.8：该版本更新内容（来自 /latest 的 notes_b64） */
+    wchar_t notes[1024];   /* v5.9：该版本更新内容（来自 /latest 的 notes_b64） */
 } UpdInfo;
 static UpdInfo g_upd;
 static int g_upd_have = 0;
@@ -2318,7 +2318,7 @@ static void cfg_save_dword(const wchar_t *name, DWORD v) {
     RegCloseKey(k);
 }
 
-/* ---------- v5.8：底栏结果格式 / 计算历史 / 实时预览 ---------- */
+/* ---------- v5.9：底栏结果格式 / 计算历史 / 实时预览 ---------- */
 static void fmt_num_str(double v, wchar_t *out, int cap, int group) {
     wchar_t raw[64];
     if (cap <= 0) return;
@@ -3000,7 +3000,7 @@ static void do_copy(void) {
     InvalidateRect(g_bar, NULL, FALSE);
 }
 
-/* ---------- v5.8：底栏内联单位换算（10 m to mm → 结果） ---------- */
+/* ---------- v5.9：底栏内联单位换算（10 m to mm → 结果） ---------- */
 #define UC_MAX 240
 typedef struct { wchar_t name[24]; double mul, add; int cat; } UcUnit;
 typedef struct { wchar_t name[40]; int first, count; } UcCat;
@@ -4042,7 +4042,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.8");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.9");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -4098,7 +4098,7 @@ static void show_menu(void) {
     AppendMenuW(sm, MF_STRING | (g_group ? MF_CHECKED : 0), IDM_GROUP, L"\u7ed3\u679c\u5343\u5206\u4f4d\u5206\u9694");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)sm, L"\u8bbe\u7f6e");
 
-    /* v5.8：计算历史（新的在上，点一条填回输入框） */
+    /* v5.9：计算历史（新的在上，点一条填回输入框） */
     {
         HMENU hm = CreatePopupMenu();
         if (g_hist_n == 0) {

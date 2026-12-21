@@ -3,7 +3,7 @@
 Windows 任务栏上的算式条 + 随手可开的表格面板。  
 A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
 
-- 下载 / Download: [ExcelCalc-v5.8.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
+- 下载 / Download: [ExcelCalc-v5.9.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
 - 许可证 / License: [MIT](LICENSE)
 
 ## 功能特性
@@ -33,6 +33,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 - **最近打开**：托盘右键菜单「最近打开」与顶栏打开按钮旁的下拉列表（最多 8 个），点击即打开
 - **拖拽打开**：把 `.xlsx / .xlsm / .xls / .csv` 拖进面板即可打开（先确认是否替换当前内容）
 - 打开 xlsx 时公式自动计算（含 openpyxl 等生成、没有缓存值的公式），首屏即显示结果；不支持的函数显示 #NAME? 并提示
+- Shift + 鼠标滚轮缩放表格（10% 一档，50%–300%）；不按 Shift 时滚轮照常滚动
 - 打开 CSV 自动识别编码：UTF-8（含 BOM）/ GBK（中文 Windows 上 Excel 导出的 CSV）/ UTF-16 LE，中文不再乱码
 - **右键菜单**：撤销 / 重做、复制 / 粘贴、底色 / 字色、合并单元格、小数位（常规 / 0 / 0.0 / 0.00 / 0.000 / 0.0000 / 科学）、冻结窗格（首行 / 首列 / 首行+首列 / 取消）、导出当前工作表为 CSV
 - **选区统计**：选中区域后在右下角显示求和 / 平均 / 计数 / 最小 / 最大（超过 5 万格不统计）
@@ -48,7 +49,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 ## 安装使用
 
-1. 解压发布包 `ExcelCalc-v5.8.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
+1. 解压发布包 `ExcelCalc-v5.9.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
 2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
 3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
 
