@@ -58,6 +58,12 @@
 #define IDM_POS_RIGHT 3122
 #define IDM_RECENT 3200      /* 最近打开：3200 + 序号（最多 8 个） */
 #define RECENT_MAX 8
+#define IDM_PREC_10 3130
+#define IDM_PREC_12 3131
+#define IDM_PREC_15 3132
+#define IDM_GROUP 3133
+#define IDM_HIST 3300        /* 计算历史：3300 + 序号（最多 20 个） */
+#define HIST_MAX 20
 
 #define WM_TRAY (WM_APP + 1)
 #define WM_APPBAR (WM_APP + 2)
@@ -66,6 +72,7 @@
 #define WM_APP_UPD (WM_APP + 5)
 #define TIMER_TICK 1
 #define TIMER_SYNC 2
+#define TIMER_PREVIEW 3
 
 /* ---------------- 主题（跟随 Windows 任务栏深浅色 + 系统强调色） ---------------- */
 typedef struct {
@@ -88,7 +95,7 @@ static HBRUSH g_br_bar, g_br_edit;
 /* 底边栏各区域尺寸（96dpi） */
 #define FIELD_H 30     /* 输入框（视觉）高度；窗口高度仍与任务栏条带对齐 */
 #define EDIT_H 22      /* 原生 EDIT 控件高度 */
-#define RES_W 100
+#define RES_W 128
 #define COPY_W 48
 #define BAR_W 380      /* 单行：嵌入/覆盖任务栏时的逻辑宽度 */
 #define BAR_W2 300     /* 双行：上下两行更紧凑，宽度更窄 */
@@ -121,6 +128,12 @@ static UINT g_taskbar_created = 0;
 static NOTIFYICONDATAW g_nid;
 static wchar_t g_last_result[96] = L"";
 static wchar_t g_result_text[96] = L""; /* 自绘的结果文字（含「= 错误」） */
+static wchar_t g_hist[HIST_MAX][160];   /* 计算历史：最新在前 */
+static int g_hist_n = 0;
+static int g_hist_idx = -1;             /* ↑/↓ 翻历史时的位置，-1 = 当前输入 */
+static wchar_t g_hist_draft[160] = L"";
+static int g_prec = 10;                 /* 结果有效位：10 / 12 / 15 */
+static int g_group = 0;                 /* 结果是否千分位分隔 */
 static wchar_t g_page[MAX_PATH * 2];
 static wchar_t g_page_url[MAX_PATH * 6];
 static int g_hover = 0;             /* 0 无 / 2 复制 / 4 可拖动区 */
@@ -401,7 +414,22 @@ static int theme_refresh(void) {
 
 /* ==================== 算式解析 ==================== */
 /* ==== EXPR PARSER (START) ==== */
-typedef struct { const wchar_t *s; int ok; } ExprParser;
+typedef struct {
+    const wchar_t *s;
+    int ok;
+    int pct;            /* 刚解析出的因子是「百分数」（值已除以 100），用于 a±b% 语义 */
+    int errset;
+    wchar_t err[64];    /* 首个出错原因 */
+} ExprParser;
+
+static void xerr(ExprParser *p, const wchar_t *msg) {
+    p->ok = 0;
+    if (!p->errset) {
+        p->errset = 1;
+        wcsncpy(p->err, msg, 63);
+        p->err[63] = 0;
+    }
+}
 
 static void xskip(ExprParser *p) { while (*p->s == L' ' || *p->s == L'\t') p->s++; }
 
@@ -409,26 +437,35 @@ static double xexpr(ExprParser *p);
 static double xunary(ExprParser *p);
 static double xpower(ExprParser *p);
 
+/* 函数参数的个数检查 */
+static int xargc_need(ExprParser *p, const wchar_t *fn, int na, int lo, int hi) {
+    if (na >= lo && na <= hi) return 1;
+    wchar_t msg[64];
+    swprintf(msg, 64, L"%ls 需要 %d 个参数", fn, lo);
+    xerr(p, msg);
+    return 0;
+}
+
 static double xprimary(ExprParser *p) {
     xskip(p);
     if (*p->s == L'(') {
         p->s++;
         double v = xexpr(p);
         xskip(p);
-        if (*p->s == L')') p->s++; else p->ok = 0;
+        if (*p->s == L')') p->s++; else xerr(p, L"括号未闭合");
         return v;
     }
     if (iswdigit((wint_t)*p->s) || *p->s == L'.') {
         wchar_t *end = NULL;
         double v = wcstod(p->s, &end);
-        if (end == p->s) { p->ok = 0; return 0; }
+        if (end == p->s) { xerr(p, L"数字写法有误"); return 0; }
         p->s = end;
         return v;
     }
     if (iswalpha((wint_t)*p->s)) {
-        wchar_t name[16];
+        wchar_t name[24];
         int n = 0;
-        while ((iswalpha((wint_t)*p->s) || iswdigit((wint_t)*p->s) || *p->s == L'_') && n < 15) {
+        while ((iswalpha((wint_t)*p->s) || iswdigit((wint_t)*p->s) || *p->s == L'_') && n < 23) {
             name[n++] = (wchar_t)towlower((wint_t)*p->s);
             p->s++;
         }
@@ -436,33 +473,88 @@ static double xprimary(ExprParser *p) {
         if (!wcscmp(name, L"pi")) return 3.14159265358979323846;
         if (!wcscmp(name, L"e")) return 2.71828182845904523536;
         xskip(p);
-        if (*p->s != L'(') { p->ok = 0; return 0; }
+        if (*p->s != L'(') {
+            wchar_t msg[64];
+            swprintf(msg, 64, L"未知名称「%ls」", name);
+            xerr(p, msg);
+            return 0;
+        }
         p->s++;
-        double a = xexpr(p);
+        double a[4] = { 0, 0, 0, 0 };
+        int na = 0;
         xskip(p);
-        if (*p->s == L')') p->s++; else { p->ok = 0; return 0; }
-        if (!wcscmp(name, L"sqrt")) return a < 0 ? (p->ok = 0, 0.0) : sqrt(a);
-        if (!wcscmp(name, L"sin")) return sin(a);
-        if (!wcscmp(name, L"cos")) return cos(a);
-        if (!wcscmp(name, L"tan")) return tan(a);
-        if (!wcscmp(name, L"sind")) return sin(a * 3.14159265358979323846 / 180.0);
-        if (!wcscmp(name, L"cosd")) return cos(a * 3.14159265358979323846 / 180.0);
-        if (!wcscmp(name, L"tand")) return tan(a * 3.14159265358979323846 / 180.0);
-        if (!wcscmp(name, L"asin")) return asin(a);
-        if (!wcscmp(name, L"acos")) return acos(a);
-        if (!wcscmp(name, L"atan")) return atan(a);
-        if (!wcscmp(name, L"abs")) return fabs(a);
-        if (!wcscmp(name, L"ln")) return a > 0 ? log(a) : (p->ok = 0, 0.0);
-        if (!wcscmp(name, L"log")) return a > 0 ? log10(a) : (p->ok = 0, 0.0);
-        if (!wcscmp(name, L"log10")) return a > 0 ? log10(a) : (p->ok = 0, 0.0);
-        if (!wcscmp(name, L"exp")) return exp(a);
-        if (!wcscmp(name, L"floor")) return floor(a);
-        if (!wcscmp(name, L"ceil")) return ceil(a);
-        if (!wcscmp(name, L"round")) return floor(a + 0.5);
-        p->ok = 0;
+        if (*p->s != L')') {
+            for (;;) {
+                if (na >= 4) { xerr(p, L"函数参数太多"); return 0; }
+                a[na++] = xexpr(p);
+                xskip(p);
+                if (*p->s == L',') { p->s++; xskip(p); continue; }
+                break;
+            }
+        }
+        xskip(p);
+        if (*p->s == L')') p->s++; else { xerr(p, L"括号未闭合"); return 0; }
+        if (!wcscmp(name, L"sqrt")) { if (!xargc_need(p, L"sqrt", na, 1, 1)) return 0; if (a[0] < 0) { xerr(p, L"负数不能开平方"); return 0; } return sqrt(a[0]); }
+        if (!wcscmp(name, L"sin")) { if (!xargc_need(p, L"sin", na, 1, 1)) return 0; return sin(a[0]); }
+        if (!wcscmp(name, L"cos")) { if (!xargc_need(p, L"cos", na, 1, 1)) return 0; return cos(a[0]); }
+        if (!wcscmp(name, L"tan")) { if (!xargc_need(p, L"tan", na, 1, 1)) return 0; return tan(a[0]); }
+        if (!wcscmp(name, L"sind")) { if (!xargc_need(p, L"sind", na, 1, 1)) return 0; return sin(a[0] * 3.14159265358979323846 / 180.0); }
+        if (!wcscmp(name, L"cosd")) { if (!xargc_need(p, L"cosd", na, 1, 1)) return 0; return cos(a[0] * 3.14159265358979323846 / 180.0); }
+        if (!wcscmp(name, L"tand")) { if (!xargc_need(p, L"tand", na, 1, 1)) return 0; return tan(a[0] * 3.14159265358979323846 / 180.0); }
+        if (!wcscmp(name, L"asin")) { if (!xargc_need(p, L"asin", na, 1, 1)) return 0; return asin(a[0]); }
+        if (!wcscmp(name, L"acos")) { if (!xargc_need(p, L"acos", na, 1, 1)) return 0; return acos(a[0]); }
+        if (!wcscmp(name, L"atan")) { if (!xargc_need(p, L"atan", na, 1, 1)) return 0; return atan(a[0]); }
+        if (!wcscmp(name, L"abs")) { if (!xargc_need(p, L"abs", na, 1, 1)) return 0; return fabs(a[0]); }
+        if (!wcscmp(name, L"ln")) { if (!xargc_need(p, L"ln", na, 1, 1)) return 0; if (a[0] <= 0) { xerr(p, L"对数的参数须大于 0"); return 0; } return log(a[0]); }
+        if (!wcscmp(name, L"log10")) { if (!xargc_need(p, L"log10", na, 1, 1)) return 0; if (a[0] <= 0) { xerr(p, L"对数的参数须大于 0"); return 0; } return log10(a[0]); }
+        if (!wcscmp(name, L"log")) {
+            if (!xargc_need(p, L"log", na, 1, 2)) return 0;
+            if (a[0] <= 0 || (na == 2 && (a[1] <= 0 || a[1] == 1))) { xerr(p, L"对数的参数须大于 0"); return 0; }
+            return na == 1 ? log10(a[0]) : log(a[0]) / log(a[1]);
+        }
+        if (!wcscmp(name, L"exp")) { if (!xargc_need(p, L"exp", na, 1, 1)) return 0; return exp(a[0]); }
+        if (!wcscmp(name, L"floor")) { if (!xargc_need(p, L"floor", na, 1, 1)) return 0; return floor(a[0]); }
+        if (!wcscmp(name, L"ceil")) { if (!xargc_need(p, L"ceil", na, 1, 1)) return 0; return ceil(a[0]); }
+        if (!wcscmp(name, L"round")) {
+            if (!xargc_need(p, L"round", na, 1, 2)) return 0;
+            if (na == 1) return floor(a[0] + 0.5);
+            double k = pow(10.0, floor(a[1] + 0.5));
+            return floor(a[0] * k + 0.5) / k;
+        }
+        if (!wcscmp(name, L"mod")) {
+            if (!xargc_need(p, L"mod", na, 2, 2)) return 0;
+            if (a[1] == 0) { xerr(p, L"模数不能为 0"); return 0; }
+            return fmod(a[0], a[1]);
+        }
+        if (!wcscmp(name, L"min")) {
+            if (na < 1) { xerr(p, L"min 需要参数"); return 0; }
+            double m = a[0];
+            for (int i = 1; i < na; i++) if (a[i] < m) m = a[i];
+            return m;
+        }
+        if (!wcscmp(name, L"max")) {
+            if (na < 1) { xerr(p, L"max 需要参数"); return 0; }
+            double m = a[0];
+            for (int i = 1; i < na; i++) if (a[i] > m) m = a[i];
+            return m;
+        }
+        if (!wcscmp(name, L"pow")) {
+            if (!xargc_need(p, L"pow", na, 2, 2)) return 0;
+            return pow(a[0], a[1]);
+        }
+        {
+            wchar_t msg[64];
+            swprintf(msg, 64, L"未知函数「%ls」", name);
+            xerr(p, msg);
+        }
         return 0;
     }
-    p->ok = 0;
+    if (!*p->s) { xerr(p, L"算式不完整"); return 0; }
+    {
+        wchar_t msg[64];
+        swprintf(msg, 64, L"无法识别「%lc」", *p->s);
+        xerr(p, msg);
+    }
     return 0;
 }
 
@@ -472,27 +564,47 @@ static double xpower(ExprParser *p) {
     if (*p->s == L'^') {
         p->s++;
         double e = xunary(p);
+        p->pct = 0;
         return pow(b, e);
     }
     return b;
 }
 
+/* 一元正负 + 后缀百分号：15% → 0.15，并把「这是百分数」记在 p->pct */
 static double xunary(ExprParser *p) {
     xskip(p);
-    if (*p->s == L'-') { p->s++; return -xunary(p); }
+    if (*p->s == L'-') { p->s++; double v = xunary(p); p->pct = 0; return -v; }
     if (*p->s == L'+') { p->s++; return xunary(p); }
-    return xpower(p);
+    double v = xpower(p);
+    int pct = 0;
+    for (;;) {
+        xskip(p);
+        if (*p->s == L'%') { p->s++; v /= 100.0; pct = 1; }
+        else break;
+    }
+    p->pct = pct;
+    return v;
 }
 
 static double xterm(ExprParser *p) {
     double v = xunary(p);
+    int pct = p->pct;
     for (;;) {
         xskip(p);
-        if (*p->s == L'*') { p->s++; v *= xunary(p); }
-        else if (*p->s == L'/') { p->s++; double d = xunary(p); if (d == 0) p->ok = 0; v /= d; }
-        else if (*p->s == L'%') { p->s++; double d = xunary(p); if (d == 0) p->ok = 0; v = fmod(v, d); }
-        else break;
+        if (*p->s == L'*') {
+            p->s++;
+            double f = xunary(p);
+            v *= f;
+            pct = 0;
+        } else if (*p->s == L'/') {
+            p->s++;
+            double f = xunary(p);
+            if (f == 0) { xerr(p, L"除数不能为 0"); v = 0; }
+            else v /= f;
+            pct = 0;
+        } else break;
     }
+    p->pct = pct;
     return v;
 }
 
@@ -500,16 +612,21 @@ static double xexpr(ExprParser *p) {
     double v = xterm(p);
     for (;;) {
         xskip(p);
-        if (*p->s == L'+') { p->s++; v += xterm(p); }
-        else if (*p->s == L'-') { p->s++; v -= xterm(p); }
-        else break;
+        if (*p->s == L'+' || *p->s == L'-') {
+            wchar_t op = *p->s++;
+            double t = xterm(p);
+            if (p->pct) t = v * t; /* 200+10% = 200+200×0.1；200-10% 同理 */
+            if (op == L'+') v += t; else v -= t;
+        } else break;
     }
     return v;
 }
 
-static int eval_expression(const wchar_t *in, double *out) {
+/* 返回 1=成功；失败时 err 写入可读原因 */
+static int eval_expression(const wchar_t *in, double *out, wchar_t *err, int errcap) {
     wchar_t buf[512];
     int n = 0;
+    if (err && errcap > 0) err[0] = 0;
     for (const wchar_t *s = in; *s && n < 510; s++) {
         wchar_t c = *s;
         if (c == L'\u00d7' || c == L'\u2217' || c == L'\uff0a') c = L'*';
@@ -530,11 +647,28 @@ static int eval_expression(const wchar_t *in, double *out) {
         buf[n++] = c;
     }
     buf[n] = 0;
-    ExprParser p = { buf, 1 };
+    ExprParser p;
+    memset(&p, 0, sizeof(p));
+    p.s = buf;
+    p.ok = 1;
     double v = xexpr(&p);
     xskip(&p);
-    if (!p.ok || *p.s) return 0;
-    if (!isfinite(v)) return 0;
+    if (p.ok && *p.s) {
+        wchar_t msg[64];
+        swprintf(msg, 64, L"无法识别「%lc」", *p.s);
+        xerr(&p, msg);
+    }
+    if (!p.ok) {
+        if (err && errcap > 0) {
+            wcsncpy(err, p.err[0] ? p.err : L"算式有误", (size_t)errcap - 1);
+            err[errcap - 1] = 0;
+        }
+        return 0;
+    }
+    if (!isfinite(v)) {
+        if (err && errcap > 0) { wcsncpy(err, L"结果超出范围", (size_t)errcap - 1); err[errcap - 1] = 0; }
+        return 0;
+    }
     if (v == 0) v = 0; /* 去掉 -0 */
     *out = v;
     return 1;
@@ -1199,7 +1333,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.5"
+#define APP_VERSION L"5.6"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -1214,13 +1348,14 @@ typedef struct {
     wchar_t ver[32];
     wchar_t url[1024];
     wchar_t sha[80];
+    wchar_t notes[1024];   /* v5.6：该版本更新内容（来自 /latest 的 notes_b64） */
 } UpdInfo;
 static UpdInfo g_upd;
 static int g_upd_have = 0;
 static int g_upd_busy = 0;
 static wchar_t g_upd_err[256];
 static int g_upd_show_on = 0;
-static wchar_t g_upd_st[32], g_upd_sa[200], g_upd_sb[100];
+static wchar_t g_upd_st[32], g_upd_sa[200], g_upd_sb[100], g_upd_notes[1024];
 
 static void upd_copy(wchar_t *dst, size_t cap, const wchar_t *src) {
     if (!cap) return;
@@ -1253,10 +1388,11 @@ static void upd_push(const wchar_t *st, const wchar_t *a, const wchar_t *b) {
     upd_copy(g_upd_sa, 200, a ? a : L"");
     upd_copy(g_upd_sb, 100, b ? b : L"");
     g_upd_show_on = 1;
-    wchar_t ea[512], eb[512], js[1500];
+    wchar_t ea[512], eb[512], ec[2600], js[4400];
     js_esc_w(g_upd_sa, ea, 512);
     js_esc_w(g_upd_sb, eb, 512);
-    swprintf(js, 1500, L"window.__upd && window.__upd('%ls','%ls','%ls')", g_upd_st, ea, eb);
+    js_esc_w(!wcscmp(st, L"available") ? g_upd_notes : L"", ec, 2600);
+    swprintf(js, 4400, L"window.__upd && window.__upd('%ls','%ls','%ls','%ls')", g_upd_st, ea, eb, ec);
     webview_exec(js);
 }
 
@@ -1449,6 +1585,18 @@ static DWORD WINAPI upd_check_thread(LPVOID arg) {
         upd_copy(g_upd_err, 256, L"服务器返回的更新信息不完整");
         if (g_app) PostMessageW(g_app, WM_APP_UPD, manual ? 11 : 10, 0);
         return 0;
+    }
+    {
+        wchar_t nb64[2048];
+        if (txt_field(buf, "notes_b64=", nb64, 2048)) {
+            size_t blen = 0;
+            unsigned char *raw = b64_decode(nb64, &blen);
+            if (raw) {
+                int nw = MultiByteToWideChar(CP_UTF8, 0, (const char *)raw, (int)blen, tmp.notes, 1023);
+                tmp.notes[nw > 0 ? nw : 0] = 0;
+                free(raw);
+            }
+        }
     }
     if (ver_cmp(tmp.ver, APP_VERSION) <= 0) {
         if (g_app) PostMessageW(g_app, WM_APP_UPD, manual ? 21 : 20, 0);
@@ -2135,6 +2283,78 @@ static void cfg_save_dword(const wchar_t *name, DWORD v) {
     RegCloseKey(k);
 }
 
+/* ---------- v5.6：底栏结果格式 / 计算历史 / 实时预览 ---------- */
+static void fmt_num_str(double v, wchar_t *out, int cap, int group) {
+    wchar_t raw[64];
+    if (cap <= 0) return;
+    swprintf(raw, 64, L"%.*g", g_prec, v);
+    if (!group || wcschr(raw, L'e') || wcschr(raw, L'E')) {
+        wcsncpy(out, raw, (size_t)cap - 1);
+        out[cap - 1] = 0;
+        return;
+    }
+    const wchar_t *p = raw;
+    int o = 0;
+    if (*p == L'-') { if (o + 1 < cap) out[o++] = *p; p++; }
+    const wchar_t *dot = wcschr(p, L'.');
+    int ilen = dot ? (int)(dot - p) : (int)wcslen(p);
+    for (int i = 0; i < ilen && o + 2 < cap; i++) {
+        out[o++] = p[i];
+        int rem = ilen - i - 1;
+        if (rem > 0 && rem % 3 == 0) out[o++] = L',';
+    }
+    if (dot) {
+        for (const wchar_t *q = dot; *q && o + 1 < cap; q++) out[o++] = *q;
+    }
+    out[o] = 0;
+}
+
+static void hist_save(void) {
+    wchar_t buf[HIST_MAX * 162 + 8];
+    int o = 0;
+    buf[0] = 0;
+    for (int i = 0; i < g_hist_n; i++) {
+        size_t l = wcslen(g_hist[i]);
+        if (i && o + 1 < HIST_MAX * 162 + 4) buf[o++] = L'\n';
+        if (o + (int)l >= HIST_MAX * 162 + 4) break;
+        memcpy(buf + o, g_hist[i], l * sizeof(wchar_t));
+        o += (int)l;
+        buf[o] = 0;
+    }
+    reg_set_sz(L"Hist", buf);
+}
+
+static void hist_load(void) {
+    wchar_t buf[HIST_MAX * 162 + 8];
+    g_hist_n = 0;
+    g_hist_idx = -1;
+    if (!reg_get_sz(L"Hist", buf, HIST_MAX * 162 + 8)) return;
+    wchar_t *p = buf;
+    while (*p && g_hist_n < HIST_MAX) {
+        wchar_t *e = wcschr(p, L'\n');
+        if (e) *e = 0;
+        if (*p) {
+            wcsncpy(g_hist[g_hist_n], p, 159);
+            g_hist[g_hist_n][159] = 0;
+            g_hist_n++;
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+}
+
+static void hist_push(const wchar_t *expr) {
+    if (!expr || !expr[0]) return;
+    if (g_hist_n > 0 && !wcscmp(g_hist[0], expr)) { g_hist_idx = -1; return; }
+    int n = g_hist_n < HIST_MAX ? g_hist_n : HIST_MAX - 1;
+    for (int i = n; i > 0; i--) memcpy(g_hist[i], g_hist[i - 1], sizeof(g_hist[0]));
+    wcsncpy(g_hist[0], expr, 159);
+    g_hist[0][159] = 0;
+    if (g_hist_n < HIST_MAX) g_hist_n++;
+    g_hist_idx = -1;
+    hist_save();
+}
+
 /* 显示行数（1/2，默认 2）、字号（0=自动，其余为逻辑 px）、位置是否用户指定 */
 static void cfg_save_rows(int rows) { cfg_save_dword(L"Rows", (DWORD)(rows == 1 ? 1 : 2)); }
 static void cfg_save_font_px(int px) { cfg_save_dword(L"FontPx", (DWORD)(px > 0 ? px : 0)); }
@@ -2162,6 +2382,12 @@ static void cfg_load_view(void) {
         cfg_save_side_lock(0);
         cfg_save_dword(L"Migrated413", 1);
     }
+
+    g_prec = 10;
+    if (reg_read_dword(CFG_KEY, L"Prec", &v) && (v == 10 || v == 12 || v == 15)) g_prec = (int)v;
+    g_group = 0;
+    if (reg_read_dword(CFG_KEY, L"Grouping", &v)) g_group = v ? 1 : 0;
+    hist_load();
 }
 
 static void refresh_target_monitor(void) {
@@ -2739,13 +2965,320 @@ static void do_copy(void) {
     InvalidateRect(g_bar, NULL, FALSE);
 }
 
+/* ---------- v5.6：底栏内联单位换算（10 m to mm → 结果） ---------- */
+#define UC_MAX 240
+typedef struct { wchar_t name[24]; double mul, add; int cat; } UcUnit;
+typedef struct { wchar_t name[40]; int first, count; } UcCat;
+static UcUnit g_uc[UC_MAX];
+static int g_uc_n = 0;
+static UcCat g_ucc[24];
+static int g_ucc_n = 0;
+static void uc_load_dict(void);
+
+/* ==== UNITCONV BAR (START) ==== */
+static const wchar_t *jws(const wchar_t *p) { while (*p == L' ' || *p == L'\t' || *p == L'\r' || *p == L'\n') p++; return p; }
+
+static int jhex4(const wchar_t *p, wchar_t *out) {
+    int v = 0;
+    for (int i = 0; i < 4; i++) {
+        wchar_t c = p[i]; int d;
+        if (c >= L'0' && c <= L'9') d = c - L'0';
+        else if (c >= L'a' && c <= L'f') d = c - L'a' + 10;
+        else if (c >= L'A' && c <= L'F') d = c - L'A' + 10;
+        else return 0;
+        v = v * 16 + d;
+    }
+    *out = (wchar_t)v;
+    return 1;
+}
+
+/* 解析 JSON 字符串，p 指向起始引号；返回串尾后的位置（失败返回 NULL） */
+static const wchar_t *jstr(const wchar_t *p, wchar_t *out, int cap) {
+    if (*p != L'"') return NULL;
+    p++;
+    int o = 0;
+    while (*p && *p != L'"') {
+        wchar_t c = *p++;
+        if (c == L'\\' && *p) {
+            wchar_t e = *p++;
+            if (e == L'n') c = L'\n';
+            else if (e == L't') c = L'\t';
+            else if (e == L'r') c = L'\r';
+            else if (e == L'u') {
+                wchar_t u;
+                if (jhex4(p, &u)) { c = u; p += 4; } else c = L'?';
+            } else c = e;
+        }
+        if (out && o < cap - 1) out[o++] = c;
+    }
+    if (out && cap > 0) out[o] = 0;
+    return (*p == L'"') ? p + 1 : NULL;
+}
+
+/* 跳过一个 JSON 值（字符串 / 对象 / 数组 / 数字 / 字面量） */
+static const wchar_t *jskip(const wchar_t *p) {
+    p = jws(p);
+    if (*p == L'"') return jstr(p, NULL, 0);
+    if (*p == L'{' || *p == L'[') {
+        wchar_t end = (*p == L'{') ? L'}' : L']';
+        int depth = 0;
+        while (*p) {
+            if (*p == L'"') { p = jstr(p, NULL, 0); if (!p) return NULL; continue; }
+            if (*p == L'{' || *p == L'[') depth++;
+            else if (*p == L'}' || *p == L']') { depth--; if (depth == 0) return *p == end ? p + 1 : NULL; }
+            p++;
+        }
+        return NULL;
+    }
+    while (*p && *p != L',' && *p != L'}' && *p != L']' && *p != L' ' && *p != L'\t' && *p != L'\r' && *p != L'\n') p++;
+    return p;
+}
+
+/* 解析单位词典 JSON（categories[].units[] { name, mul, add }）；返回单位条数 */
+static int uc_parse_dict(const wchar_t *w) {
+    g_uc_n = 0;
+    g_ucc_n = 0;
+    const wchar_t *p = wcsstr(w, L"\"categories\"");
+    if (!p) return 0;
+    p = jws(p + 12);
+    if (*p != L':') return 0;
+    p = jws(p + 1);
+    if (*p != L'[') return 0;
+    p++;
+    for (;;) {
+        p = jws(p);
+        if (!p || !*p) break;
+        if (*p == L',') { p++; continue; }
+        if (*p != L'{') break;
+        p++;
+        int ci = -1;
+        if (g_ucc_n < 24) {
+            ci = g_ucc_n;
+            g_ucc[ci].name[0] = 0;
+            g_ucc[ci].first = g_uc_n;
+            g_ucc[ci].count = 0;
+        }
+        int closed = 0;
+        while (*p) {
+            p = jws(p);
+            if (*p == L',') { p++; continue; }
+            if (*p == L'}') { p++; closed = 1; break; }
+            wchar_t key[32];
+            p = jstr(p, key, 32);
+            if (!p) break;
+            p = jws(p);
+            if (*p != L':') break;
+            p = jws(p + 1);
+            if (!wcscmp(key, L"name")) {
+                wchar_t nm[40];
+                p = jstr(p, nm, 40);
+                if (!p) break;
+                if (ci >= 0) { wcsncpy(g_ucc[ci].name, nm, 39); g_ucc[ci].name[39] = 0; }
+            } else if (!wcscmp(key, L"units") && *p == L'[') {
+                p++;
+                for (;;) {
+                    p = jws(p);
+                    if (!*p) break;
+                    if (*p == L',') { p++; continue; }
+                    if (*p == L']') { p++; break; }
+                    if (*p != L'{') break;
+                    p++;
+                    UcUnit u;
+                    wcscpy(u.name, L"");
+                    u.mul = 0; u.add = 0; u.cat = ci;
+                    int bad = 0;
+                    for (;;) {
+                        p = jws(p);
+                        if (!*p) break;
+                        if (*p == L',') { p++; continue; }
+                        if (*p == L'}') { p++; break; }
+                        wchar_t uk[32];
+                        p = jstr(p, uk, 32);
+                        if (!p) break;
+                        p = jws(p);
+                        if (*p != L':') break;
+                        p = jws(p + 1);
+                        if (!wcscmp(uk, L"name")) {
+                            p = jstr(p, u.name, 24);
+                            if (!p) break;
+                        } else if (!wcscmp(uk, L"mul") || !wcscmp(uk, L"add")) {
+                            wchar_t *end = NULL;
+                            double d = wcstod(p, &end);
+                            if (end == p) { p = jskip(p); bad = 1; }
+                            else { p = end; if (!wcscmp(uk, L"mul")) { u.mul = d; if (d == 0) bad = 1; } else u.add = d; }
+                        } else {
+                            p = jskip(p);
+                        }
+                        if (!p) break;
+                    }
+                    if (!p) break;
+                    if (!bad && u.name[0] && u.mul != 0 && g_uc_n < UC_MAX) {
+                        g_uc[g_uc_n++] = u;
+                        if (ci >= 0) g_ucc[ci].count++;
+                    }
+                }
+            } else {
+                p = jskip(p);
+            }
+            if (!p) break;
+        }
+        if (ci >= 0 && closed) g_ucc_n++;
+        if (!closed) break;
+    }
+    return g_uc_n;
+}
+
+static int uc_ieq(const wchar_t *a, const wchar_t *b) {
+    for (; *a && *b; a++, b++) {
+        wchar_t x = *a, y = *b;
+        if (x >= L'A' && x <= L'Z') x += 32;
+        if (y >= L'A' && y <= L'Z') y += 32;
+        if (x != y) return 0;
+    }
+    return *a == *b;
+}
+
+static void trim_range(const wchar_t *s, const wchar_t *e, wchar_t *out, int cap) {
+    while (s < e && (*s == L' ' || *s == L'\t')) s++;
+    while (e > s && (e[-1] == L' ' || e[-1] == L'\t')) e--;
+    int n = (int)(e - s);
+    if (n > cap - 1) n = cap - 1;
+    memcpy(out, s, (size_t)n * sizeof(wchar_t));
+    out[n] = 0;
+}
+
+/* 1 = 换算成功；0 = 不像换算写法（走算式报错）；-1 = 是换算但失败（err 写明原因） */
+static int uc_try(const wchar_t *in, double *out, wchar_t *outunit, int ocap, wchar_t *err, int ecap) {
+    if (err && ecap > 0) err[0] = 0;
+    const wchar_t *p = in;
+    while (*p == L' ' || *p == L'\t') p++;
+    wchar_t *numend = NULL;
+    double v = wcstod(p, &numend);
+    if (numend == p || !isfinite(v)) return 0;
+    const wchar_t *q = numend;
+    while (*q == L' ' || *q == L'\t') q++;
+    if (!*q) return 0;
+    const wchar_t *sep = NULL, *sep2 = NULL;
+    for (const wchar_t *r = q; *r; r++) {
+        if (*r == L'\u2192' || *r == L'\u21d2') { sep = r; sep2 = r + 1; break; }
+        if (r[0] == L'-' && r[1] == L'>') { sep = r; sep2 = r + 2; break; }
+        if ((r[0] == L' ' || r[0] == L'\t') &&
+            (r[1] == L't' || r[1] == L'T') && (r[2] == L'o' || r[2] == L'O') &&
+            (r[3] == L' ' || r[3] == L'\t')) { sep = r; sep2 = r + 4; break; }
+    }
+    if (!sep) return 0;
+    wchar_t from[40], to[40];
+    trim_range(q, sep, from, 40);
+    trim_range(sep2, sep2 + wcslen(sep2), to, 40);
+    if (!from[0] || !to[0]) {
+        if (err && ecap > 1) { wcsncpy(err, L"换算写法：10 m to mm", (size_t)ecap - 1); err[ecap - 1] = 0; }
+        return -1;
+    }
+    uc_load_dict();
+    for (int c = 0; c < g_ucc_n; c++) {
+        int si = -1, di = -1;
+        for (int i = g_ucc[c].first; i < g_ucc[c].first + g_ucc[c].count && i < g_uc_n; i++) {
+            if (uc_ieq(g_uc[i].name, from)) si = i;
+            if (uc_ieq(g_uc[i].name, to)) di = i;
+        }
+        if (si >= 0 && di >= 0) {
+            double base = v * g_uc[si].mul + g_uc[si].add;
+            double res = (base - g_uc[di].add) / g_uc[di].mul;
+            if (!isfinite(res)) {
+                if (err && ecap > 1) { wcsncpy(err, L"换算结果超出范围", (size_t)ecap - 1); err[ecap - 1] = 0; }
+                return -1;
+            }
+            *out = res;
+            if (ocap > 0) { wcsncpy(outunit, g_uc[di].name, (size_t)ocap - 1); outunit[ocap - 1] = 0; }
+            return 1;
+        }
+    }
+    wchar_t msg[96];
+    int have_f = 0, have_t = 0;
+    for (int i = 0; i < g_uc_n; i++) {
+        if (uc_ieq(g_uc[i].name, from)) have_f = 1;
+        if (uc_ieq(g_uc[i].name, to)) have_t = 1;
+    }
+    if (!g_uc_n) swprintf(msg, 96, L"没有单位词典 unitconv.json");
+    else if (!have_f) swprintf(msg, 96, L"未知单位「%ls」", from);
+    else if (!have_t) swprintf(msg, 96, L"未知单位「%ls」", to);
+    else { swprintf(msg, 96, L"「%ls」和「%ls」不是同一类单位", from, to); }
+    if (err && ecap > 1) { wcsncpy(err, msg, (size_t)ecap - 1); err[ecap - 1] = 0; }
+    return -1;
+}
+/* ==== UNITCONV BAR (END) ==== */
+
+static void uc_load_dict(void) {
+    wchar_t exe[MAX_PATH * 2];
+    GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
+    wchar_t *sl = wcsrchr(exe, L'\\');
+    if (sl) sl[1] = 0;
+    wchar_t path[MAX_PATH * 2 + 32];
+    swprintf(path, MAX_PATH * 2 + 32, L"%lsunitconv.json", exe);
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) { g_uc_n = 0; g_ucc_n = 0; return; }
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 1024 * 1024) {
+        CloseHandle(f); g_uc_n = 0; g_ucc_n = 0; return;
+    }
+    DWORD n = (DWORD)sz.QuadPart;
+    unsigned char *buf = (unsigned char *)malloc(n + 1);
+    DWORD got = 0;
+    int ok = buf && ReadFile(f, buf, n, &got, NULL) && got == n;
+    CloseHandle(f);
+    if (!ok) { free(buf); g_uc_n = 0; g_ucc_n = 0; return; }
+    int wn = MultiByteToWideChar(CP_UTF8, 0, (const char *)buf, (int)n, NULL, 0);
+    wchar_t *w = (wn > 0) ? (wchar_t *)malloc((size_t)(wn + 1) * sizeof(wchar_t)) : NULL;
+    if (w) {
+        MultiByteToWideChar(CP_UTF8, 0, (const char *)buf, (int)n, w, wn);
+        w[wn] = 0;
+        uc_parse_dict(w);
+        free(w);
+    } else { g_uc_n = 0; g_ucc_n = 0; }
+    free(buf);
+}
+
+/* 换算结果格式化：plain 用于复制（纯数字），disp 用于显示（带单位） */
+static int bar_conv(const wchar_t *in, wchar_t *plain, int pcap, wchar_t *disp, int dcap, wchar_t *err, int ecap) {
+    double cv;
+    wchar_t cu[40];
+    int r = uc_try(in, &cv, cu, 40, err, ecap);
+    if (r != 1) return r;
+    wchar_t grp[128];
+    fmt_num_str(cv, plain, pcap, 0);
+    fmt_num_str(cv, grp, 128, g_group);
+    swprintf(disp, (size_t)dcap, L"= %ls %ls", grp, cu);
+    return 1;
+}
+
 static void result_set(const wchar_t *t) {
     wcsncpy(g_result_text, t ? t : L"", 95);
     g_result_text[95] = 0;
     bar_layout(); /* 结果出现/消失会改变复制按钮与输入框宽度 */
 }
 
-static void do_eval(void) {
+static void compose_expr(const wchar_t *in, wchar_t *out, int cap) {
+    /* 以运算符开头 → 接上一次结果继续算 */
+    const wchar_t *t = in;
+    while (*t == L' ' || *t == L'\t' || *t == L'\u3000') t++;
+    wchar_t c0 = *t;
+    int op = (c0 == L'+' || c0 == L'-' || c0 == L'*' || c0 == L'/' || c0 == L'^' ||
+              c0 == L'\u00d7' || c0 == L'\u00f7' || c0 == L'\u2217' || c0 == L'\uff0a' ||
+              c0 == L'\uff0f' || c0 == L'\uff3e');
+    if (op && g_last_result[0]) swprintf(out, (size_t)cap, L"%ls%ls", g_last_result, t);
+    else {
+        wcsncpy(out, in, (size_t)cap - 1);
+        out[cap - 1] = 0;
+    }
+}
+
+static void preview_schedule(void) {
+    if (g_bar) SetTimer(g_bar, TIMER_PREVIEW, 150, NULL);
+}
+
+/* 边输入边出结果（150ms 防抖）：成功就更新结果与复制目标；失败不覆盖上次显示，按回车才报错误原因 */
+static void bar_preview(void) {
     if (!g_edit) return;
     wchar_t in[512];
     GetWindowTextW(g_edit, in, 512);
@@ -2754,17 +3287,112 @@ static void do_eval(void) {
         result_set(L"");
         return;
     }
+    wchar_t expr[612], err[64];
+    compose_expr(in, expr, 612);
     double v;
-    if (eval_expression(in, &v)) {
-        wchar_t out[96];
-        swprintf(out, 96, L"= %.10g", v);
-        swprintf(g_last_result, 96, L"%.10g", v);
+    if (eval_expression(expr, &v, err, 64)) {
+        wchar_t plain[96], grp[128], disp[128];
+        fmt_num_str(v, plain, 96, 0);
+        fmt_num_str(v, grp, 128, g_group);
+        swprintf(disp, 128, L"= %ls", grp);
+        wcsncpy(g_last_result, plain, 95);
+        g_last_result[95] = 0;
+        result_set(disp);
+        return;
+    }
+    {   /* 不是算式：试一下内联单位换算（10 m to mm） */
+        wchar_t cplain[96], cdisp[128], cerr[64];
+        if (bar_conv(in, cplain, 96, cdisp, 128, cerr, 64) == 1) {
+            wcsncpy(g_last_result, cplain, 95);
+            g_last_result[95] = 0;
+            result_set(cdisp);
+        }
+    }
+}
+
+/* 输入框 ↑/↓ 翻历史：从最近一条往更早翻，翻过最老一条后回到正在输入的草稿 */
+static void hist_nav(int dir) {
+    if (!g_edit || g_hist_n == 0) return;
+    if (dir < 0) {
+        if (g_hist_idx == -1) {
+            GetWindowTextW(g_edit, g_hist_draft, 160);
+            g_hist_idx = 0;
+        } else if (g_hist_idx < g_hist_n - 1) g_hist_idx++;
+        else return;
+    } else {
+        if (g_hist_idx == -1) return;
+        if (g_hist_idx > 0) g_hist_idx--;
+        else {
+            g_hist_idx = -1;
+            SetWindowTextW(g_edit, g_hist_draft);
+            int len0 = GetWindowTextLengthW(g_edit);
+            SendMessageW(g_edit, EM_SETSEL, len0, len0);
+            return;
+        }
+    }
+    SetWindowTextW(g_edit, g_hist[g_hist_idx]);
+    int len = GetWindowTextLengthW(g_edit);
+    SendMessageW(g_edit, EM_SETSEL, len, len);
+}
+
+static void hist_pick(int i) {
+    if (!g_edit || i < 0 || i >= g_hist_n) return;
+    g_hist_idx = i;
+    SetWindowTextW(g_edit, g_hist[i]);
+    int len = GetWindowTextLengthW(g_edit);
+    SendMessageW(g_edit, EM_SETSEL, len, len);
+    bar_preview();
+    SetFocus(g_edit);
+}
+
+static void do_eval(void) {
+    if (!g_edit) return;
+    if (g_bar) KillTimer(g_bar, TIMER_PREVIEW);
+    wchar_t in[512];
+    GetWindowTextW(g_edit, in, 512);
+    g_hist_idx = -1;
+    if (!in[0]) {
+        /* 空输入回车：把上一次结果填回输入框，便于接着改 */
+        if (g_last_result[0]) {
+            wchar_t last[96];
+            wcsncpy(last, g_last_result, 95);
+            last[95] = 0;
+            SetWindowTextW(g_edit, last);
+            int len = GetWindowTextLengthW(g_edit);
+            SendMessageW(g_edit, EM_SETSEL, len, len);
+        } else {
+            g_last_result[0] = 0;
+            result_set(L"");
+        }
+        return;
+    }
+    wchar_t expr[612], err[64], out[128], plain[96], grp[128];
+    compose_expr(in, expr, 612);
+    double v;
+    if (eval_expression(expr, &v, err, 64)) {
+        fmt_num_str(v, plain, 96, 0);
+        fmt_num_str(v, grp, 128, g_group);
+        swprintf(out, 128, L"= %ls", grp);
+        wcsncpy(g_last_result, plain, 95);
+        g_last_result[95] = 0;
         result_set(out);   /* 先定复制按钮显隐（bar_layout），再复制高亮 */
+        hist_push(expr);
         do_copy(); /* 回车即复制结果 */
         SendMessageW(g_edit, EM_SETSEL, 0, -1); /* 选中算式，直接输入下一个数即替换 */
     } else {
-        g_last_result[0] = 0;
-        result_set(L"= \u9519\u8bef");
+        wchar_t cerr[64];
+        if (bar_conv(in, plain, 96, out, 128, cerr, 64) == 1) {
+            wcsncpy(g_last_result, plain, 95);
+            g_last_result[95] = 0;
+            result_set(out);
+            hist_push(in);
+            do_copy();
+            SendMessageW(g_edit, EM_SETSEL, 0, -1);
+        } else {
+            g_last_result[0] = 0;
+            swprintf(out, 128, L"= 错误：%ls", cerr[0] ? cerr : err);
+            result_set(out);
+        }
     }
 }
 
@@ -2796,7 +3424,12 @@ static int dbl_click_hit(HWND h) {
 static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_KEYDOWN && wp == VK_RETURN) { do_eval(); return 0; }
     if (msg == WM_KEYDOWN && wp == VK_ESCAPE) { hide_panel(); return 0; }
-    if (msg == WM_CHAR && (wp == L'\r' || wp == L'\n' || wp == 27)) return 0;
+    if (msg == WM_KEYDOWN && (wp == VK_UP || wp == VK_DOWN)) { hist_nav(wp == VK_UP ? -1 : 1); return 0; }
+    if (msg == WM_CHAR) {
+        if (wp == L'\r' || wp == L'\n' || wp == 27) return 0;
+        if (wp == L'=' || wp == 0xFF1D) { do_eval(); return 0; } /* 按 = 直接出结果 */
+        if (wp >= 0x20 && wp != 0x7f) g_hist_idx = -1;
+    }
     if (msg == WM_CONTEXTMENU) { show_menu(); return 0; } /* 输入框上右键也弹底栏菜单 */
     if (msg == WM_LBUTTONDBLCLK) {
         /* 输入框里双击也开合表格（原生 EDIT 会吃掉双击做选词） */
@@ -2908,6 +3541,13 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         EndPaint(hwnd, &ps);
         return 0;
     }
+    case WM_TIMER:
+        if (wp == TIMER_PREVIEW) {
+            KillTimer(hwnd, TIMER_PREVIEW);
+            bar_preview();
+            return 0;
+        }
+        break;
     case WM_CTLCOLOREDIT: {
         HDC dc = (HDC)wp;
         SetTextColor(dc, g_theme.text);
@@ -3050,7 +3690,7 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_COMMAND:
-        if (LOWORD(wp) == IDC_BAR_EDIT && HIWORD(wp) == EN_CHANGE) sync_schedule();
+        if (LOWORD(wp) == IDC_BAR_EDIT && HIWORD(wp) == EN_CHANGE) { sync_schedule(); preview_schedule(); }
         return 0;
     case WM_SETTINGCHANGE:
         if (!lp || !wcscmp((const wchar_t *)lp, L"ImmersiveColorSet")) theme_refresh();
@@ -3121,6 +3761,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int manual = (int)lp;
             g_upd_busy = 0;
             g_upd_have = 1;
+            upd_copy(g_upd_notes, 1024, g_upd.notes);
             upd_push(L"available", APP_VERSION, g_upd.ver);
             if (manual) {
                 show_panel();
@@ -3336,7 +3977,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.5");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.6");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -3381,7 +4022,46 @@ static void show_menu(void) {
     if (g_side_lock && g_bar_side == 1) pid = IDM_POS_LEFT;
     else if (g_side_lock && g_bar_side == 2) pid = IDM_POS_RIGHT;
     CheckMenuRadioItem(sm, IDM_POS_AUTO, IDM_POS_RIGHT, pid, MF_BYCOMMAND);
+    AppendMenuW(sm, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(sm, MF_STRING, IDM_PREC_10, L"\u7ed3\u679c\u6709\u6548\u4f4d\uff1a10 \u4f4d");
+    AppendMenuW(sm, MF_STRING, IDM_PREC_12, L"\u7ed3\u679c\u6709\u6548\u4f4d\uff1a12 \u4f4d");
+    AppendMenuW(sm, MF_STRING, IDM_PREC_15, L"\u7ed3\u679c\u6709\u6548\u4f4d\uff1a15 \u4f4d");
+    {
+        int prd = (g_prec == 12) ? IDM_PREC_12 : (g_prec == 15 ? IDM_PREC_15 : IDM_PREC_10);
+        CheckMenuRadioItem(sm, IDM_PREC_10, IDM_PREC_15, prd, MF_BYCOMMAND);
+    }
+    AppendMenuW(sm, MF_STRING | (g_group ? MF_CHECKED : 0), IDM_GROUP, L"\u7ed3\u679c\u5343\u5206\u4f4d\u5206\u9694");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)sm, L"\u8bbe\u7f6e");
+
+    /* v5.6：计算历史（新的在上，点一条填回输入框） */
+    {
+        HMENU hm = CreatePopupMenu();
+        if (g_hist_n == 0) {
+            AppendMenuW(hm, MF_STRING | MF_GRAYED, 0, L"\uff08\u6682\u65e0\uff09");
+        } else {
+            for (int i = 0; i < g_hist_n; i++) {
+                wchar_t lab[280];
+                wchar_t ex[48];
+                wcsncpy(ex, g_hist[i], 40);
+                ex[40] = 0;
+                if (wcslen(g_hist[i]) > 40) wcscat(ex, L"\u2026");
+                double hv;
+                wchar_t herr[64];
+                if (eval_expression(g_hist[i], &hv, herr, 64)) {
+                    wchar_t res[64];
+                    fmt_num_str(hv, res, 64, 0);
+                    swprintf(lab, 280, L"%ls = %ls", ex, res);
+                } else {
+                    wchar_t cp[96], cd[128], ce[64];
+                    if (bar_conv(g_hist[i], cp, 96, cd, 128, ce, 64) == 1)
+                        swprintf(lab, 280, L"%ls %ls", ex, cd);
+                    else { wcsncpy(lab, ex, 279); lab[279] = 0; }
+                }
+                AppendMenuW(hm, MF_STRING, IDM_HIST + i, lab);
+            }
+        }
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)hm, L"\u5386\u53f2\u8bb0\u5f55");
+    }
 
     /* 最近打开的子菜单：显示文件名（完整路径见提示不显示），点击直接打开 */
     HMENU rm = CreatePopupMenu();
@@ -3448,9 +4128,27 @@ static void show_menu(void) {
         bar_apply_view();
         break;
     }
+    case IDM_PREC_10: case IDM_PREC_12: case IDM_PREC_15: {
+        int pv = (cmd == IDM_PREC_10) ? 10 : (cmd == IDM_PREC_12 ? 12 : 15);
+        if (pv != g_prec) {
+            g_prec = pv;
+            cfg_save_dword(L"Prec", (DWORD)pv);
+            bar_preview();
+        }
+        break;
+    }
+    case IDM_GROUP:
+        g_group = !g_group;
+        cfg_save_dword(L"Grouping", (DWORD)g_group);
+        bar_preview();
+        break;
     case IDM_CHECK_UPD: upd_manual_check(); break;
     case IDM_EXIT: PostMessageW(owner, WM_CLOSE, 0, 0); break;
     default:
+        if (cmd >= IDM_HIST && cmd < IDM_HIST + HIST_MAX && cmd - IDM_HIST < g_hist_n) {
+            hist_pick(cmd - IDM_HIST);
+            break;
+        }
         if (cmd >= IDM_RECENT && cmd < IDM_RECENT + RECENT_MAX && cmd - IDM_RECENT < g_recent_n) {
             wchar_t p[MAX_PATH * 2];
             wcsncpy(p, g_recent[cmd - IDM_RECENT], MAX_PATH * 2 - 1);

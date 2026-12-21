@@ -3,7 +3,7 @@
 Windows 任务栏上的算式条 + 随手可开的表格面板。  
 A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
 
-- 下载 / Download: [ExcelCalc-v5.5.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
+- 下载 / Download: [ExcelCalc-v5.6.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
 - 许可证 / License: [MIT](LICENSE)
 
 ## 功能特性
@@ -12,8 +12,14 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 - 贴在任务栏上：Win11 放在开始按钮左侧，Win10 嵌在通知区左侧；找不到任务栏时退回贴底的 AppBar；按住底栏（输入框外空白处）可拖到任意显示器
 - 跟随系统深浅色主题与强调色（任务栏、输入框、面板同步换色）
-- 输入算式回车即算，结果自动复制到剪贴板
-- 支持 `+ - * / % ^ ( )`、`sqrt sin cos tan sind cosd tand asin acos atan abs ln log log10 exp floor ceil round`、`pi`、`e`
+- 输入算式回车即算（按 `=` 也直接出结果），结果自动复制到剪贴板
+- 边输入边预览结果（停顿 0.15 秒即出），出错按回车显示具体原因（如「括号未闭合」「除以 0」「未知函数 xxx」）
+- 支持 `+ - * / % ^ ( )`、`sqrt sin cos tan sind cosd tand asin acos atan abs ln log log10 exp floor ceil round mod pow min max`、`pi`、`e`；多参数函数如 `min(3,1,2)`、`round(x,2)`、`log(8,2)`
+- 百分比按计算器语义：`200*15%` = 30、`200+10%` = 220、`200-10%` = 180、`10%` = 0.1；取模用 `mod(a,b)`
+- 连算：出结果后直接输入 `+5` / `*2` / `/3` 会接着上次结果算；输入框为空按回车把上次结果填回
+- 计算历史：输入框 ↑/↓ 翻看上次算过的算式，或右键菜单「历史记录」点选填回（保存最近 20 条，重启保留）
+- 设置里可选结果有效位（10 / 12 / 15 位）和千分位分隔
+- 内联单位换算：`10 m to mm`、`5 in to mm`、`100 °C to °F`、`1 kip to kN`（也认 `->` 和 `→`），复用 `unitconv.json` 单位词典
 - 兼容中文输入法打出的全角符号：`× ÷ ％ ＾` 与全角括号/数字/小数点自动按半角算式计算
 - 开机启动（托盘右键菜单）、托盘图标左键开合面板
 
@@ -31,7 +37,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 - **多工作表**：底部工作表栏常驻，`+` 新增工作表，右键标签可重命名 / 复制 / 删除
 - 公式场景自动把全角符号转半角（字符串字面量内保持原样），普通文本不改写；支持中文输入法组合输入
 - 面板隐藏后闲置 5 分钟自动释放 WebView2 内存
-- **可选自动更新**：若构建时通过 `-DAPP_UPDATE_URL=L"https://你的更新源/..."` 或私有文件 `wv2/update_url.local` 注入了更新源，程序会在启动时后台检查最新版（每天最多自动检查一次，手动检查不受限制；托盘气泡提示，点托盘打开面板查看），托盘/底栏右键菜单也有「检查更新」；下载后校验 SHA-256，询问「立即更新 / 稍后 / 跳过此版本 / 今天不再提醒」，确认后先把旧版备份到 `backup-prev/` 再替换程序并重启，替换失败自动回滚旧版。只更新程序文件，不动 `unitconv.json`（单位词典）和表格数据。**开源源码不含任何更新服务器地址，默认构建不启用在线更新。**
+- **可选自动更新**：若构建时通过 `-DAPP_UPDATE_URL=L"https://你的更新源/..."` 或私有文件 `wv2/update_url.local` 注入了更新源，程序会在启动时后台检查最新版（每天最多自动检查一次，手动检查不受限制；托盘气泡提示，点托盘打开面板查看），托盘/底栏右键菜单也有「检查更新」；下载后校验 SHA-256，弹窗同时列出该版本的更新内容，询问「立即更新 / 稍后 / 跳过此版本 / 今天不再提醒」，确认后先把旧版备份到 `backup-prev/` 再替换程序并重启，替换失败自动回滚旧版。只更新程序文件，不动 `unitconv.json`（单位词典）和表格数据。**开源源码不含任何更新服务器地址，默认构建不启用在线更新。**
 
 ## 运行要求
 
@@ -40,7 +46,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 ## 安装使用
 
-1. 解压发布包 `ExcelCalc-v5.5.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
+1. 解压发布包 `ExcelCalc-v5.6.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
 2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
 3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
 
