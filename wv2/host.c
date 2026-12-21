@@ -963,8 +963,77 @@ static void pin_push_page(void) {
                           : L"window.__setPinned && window.__setPinned(0)");
 }
 
+/* ---------- 单位换算词典：读 exe 同目录 unitconv.json → base64 发给页面 ---------- */
+static wchar_t *bytes_to_b64(const unsigned char *buf, DWORD n) {
+    static const wchar_t T[] = L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t blen = ((size_t)(n + 2) / 3) * 4;
+    wchar_t *b64 = (wchar_t *)malloc((blen + 1) * sizeof(wchar_t));
+    if (!b64) return NULL;
+    size_t o = 0;
+    for (DWORD i = 0; i < n; i += 3) {
+        unsigned int v = (unsigned int)buf[i] << 16;
+        if (i + 1 < n) v |= (unsigned int)buf[i + 1] << 8;
+        if (i + 2 < n) v |= (unsigned int)buf[i + 2];
+        b64[o++] = T[(v >> 18) & 63];
+        b64[o++] = T[(v >> 12) & 63];
+        b64[o++] = (i + 1 < n) ? T[(v >> 6) & 63] : L'=';
+        b64[o++] = (i + 2 < n) ? T[v & 63] : L'=';
+    }
+    b64[o] = 0;
+    return b64;
+}
+
+static void dict_send(void) {
+    wchar_t exe[MAX_PATH * 2];
+    GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
+    wchar_t *sl = wcsrchr(exe, L'\\');
+    if (sl) sl[1] = 0;
+    wchar_t path[MAX_PATH * 2];
+    swprintf(path, MAX_PATH * 2, L"%lsunitconv.json", exe);
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        webview_exec(L"window.__ucDict && window.__ucDict('missing','')");
+        return;
+    }
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart < 0 || sz.QuadPart > 2LL * 1024 * 1024) {
+        CloseHandle(f);
+        webview_exec(L"window.__ucDict && window.__ucDict('error','')");
+        return;
+    }
+    DWORD n = (DWORD)sz.QuadPart;
+    unsigned char *buf = (unsigned char *)malloc(n + 1);
+    DWORD got = 0;
+    int ok = buf && ReadFile(f, buf, n, &got, NULL) && got == n;
+    CloseHandle(f);
+    if (!ok) {
+        free(buf);
+        webview_exec(L"window.__ucDict && window.__ucDict('error','')");
+        return;
+    }
+    wchar_t *b64 = bytes_to_b64(buf, n);
+    free(buf);
+    if (!b64) {
+        webview_exec(L"window.__ucDict && window.__ucDict('error','')");
+        return;
+    }
+    size_t jslen = wcslen(b64) + 96;
+    wchar_t *js = (wchar_t *)malloc((jslen + 1) * sizeof(wchar_t));
+    if (js) {
+        swprintf(js, jslen, L"window.__ucDict && window.__ucDict('ok','%ls')", b64);
+        webview_exec(js);
+        free(js);
+    }
+    free(b64);
+}
+
 static void handle_web_message(const wchar_t *msg) {
     if (!msg) return;
+    if (!wcscmp(msg, L"uc-get-dict")) {
+        dict_send();
+        return;
+    }
     if (!wcscmp(msg, L"get-theme")) {
         theme_push_page();
         return;
@@ -2392,7 +2461,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.13");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.0");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 

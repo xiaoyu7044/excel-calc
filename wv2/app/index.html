@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v4.13</title>
+<title>Excel 计算器 v5.0</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -197,7 +197,7 @@
   .uc-swap:hover { background: var(--hover); }
   .uc-proc { border: 1px solid var(--uc-line); border-radius: 8px; background: var(--uc-soft); padding: 7px 10px 8px; margin-bottom: 9px; }
   .uc-proc .ttl { font-size: 11px; color: var(--uc-muted); letter-spacing: .4px; margin-bottom: 3px; }
-  .uc-step { font: 12px/1.85 Consolas, "DejaVu Sans Mono", monospace; color: var(--uc-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .uc-step { font: 12px/1.85 Consolas, "DejaVu Sans Mono", monospace; color: var(--uc-ink); white-space: normal; overflow-wrap: anywhere; }
   .uc-step .c { color: var(--uc-muted); font-size: 11px; margin-right: 6px; }
   .uc-step em { font-style: normal; color: var(--uc-em); font-weight: 600; }
   .uc-tgt { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; padding-bottom: 2px; }
@@ -212,11 +212,15 @@
   .uc-btn:active { filter: brightness(.94); }
   html[data-theme="dark"] .uc-btn:not(.acc) { background: #323941; border-color: #4c5864; color: #e6edf5; }
   html[data-theme="dark"] .uc-btn:not(.acc):hover { background: #3b4550; }
+
+  /* 词典提示（unitconv.json 出错/有条目被忽略时显示） */
+  .uc-dmsg { display:none; margin:0 12px 6px; padding:5px 8px; border-radius:5px; background:#fff4e6;
+             border:1px solid #f3d1a8; color:#8a4b08; font-size:11px; line-height:1.45; word-break:break-all; }
 </style>
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v4.13">表格</span>
+  <span id="title" title="Excel 计算器 v5.0">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -1672,21 +1676,162 @@
   /* ---------- 单位换算（方案 B：双栏工作台 + 换算过程三步 + 快速目标） ---------- */
   (function () {
     var UC_KEY = 'excelcalc_unitconv_v1';
-    // 系数 = 该单位相对基准单位的数值（温度单独按仿射公式处理）
-    var CATS = [
-      { name: '力', units: [['kN', 1000], ['N', 1], ['MN', 1e6], ['kgf', 9.80665], ['tf', 9806.65], ['lbf', 4.4482216152605], ['kip', 4448.2216152605]] },
-      { name: '长度', units: [['mm', 0.001], ['m', 1], ['cm', 0.01], ['ft', 0.3048], ['in', 0.0254]] },
-      { name: '应力/模量', units: [['MPa', 1e6], ['GPa', 1e9], ['Pa', 1], ['kPa', 1e3], ['N/mm²', 1e6], ['kgf/cm²', 98066.5], ['bar', 1e5], ['psi', 6894.757293168361], ['ksi', 6894757.293168361]] },
-      { name: '质量', units: [['t', 1000], ['kg', 1], ['g', 0.001], ['lb', 0.45359237]] },
-      { name: '密度', units: [['t/m³', 1000], ['kg/m³', 1], ['g/cm³', 1000], ['lb/ft³', 16.01846337396014]] },
-      { name: '弯矩/扭矩', units: [['kN·m', 1000], ['N·m', 1], ['tf·m', 9806.65], ['kip·ft', 1355.8179483314004], ['lbf·ft', 1.3558179483314004]] },
-      { name: '线荷载', units: [['kN/m', 1000], ['tf/m', 9806.65], ['N/mm', 1000], ['kgf/m', 9.80665], ['kip/ft', 14593.902937206364], ['lbf/ft', 14.593902937206364]] },
-      { name: '面积', units: [['mm²', 1e-6], ['cm²', 1e-4], ['m²', 1], ['in²', 0.00064516], ['ft²', 0.09290304]] },
-      { name: '惯性矩', units: [['mm⁴', 1e-12], ['cm⁴', 1e-8], ['m⁴', 1], ['in⁴', 4.162314256e-7]] },
-      { name: '截面模量', units: [['mm³', 1e-9], ['cm³', 1e-6], ['m³', 1], ['in³', 1.6387064e-5]] },
-      { name: '温度', affine: true, units: [['°C', 1], ['°F', 1], ['K', 1]] },
-      { name: '角度', units: [['°', Math.PI / 180], ['rad', 1]] }
+    // 单位词典 v2：外部 unitconv.json 为唯一生效字典（全量可编辑）；文件缺失/不可用时用出厂表兜底。
+    // 单位统一为 [名称, mul, add, note]：基准值 = x * mul + add；每类有且仅有一个基准单位（mul=1, add=0）。
+    /*FACTORY:BEGIN*/
+    var FACTORY = [
+      {name:'力',units:[['kN',1000],['N',1,0,'基准单位'],['MN',1000000],['kgf',9.80665,0,'1 kgf = 9.80665 N'],['tf',9806.65,0,'1 tf = 9806.65 N'],['lbf',4.4482216152605],['kip',4448.2216152605]]},
+      {name:'长度',units:[['mm',0.001],['m',1,0,'基准单位'],['cm',0.01],['ft',0.3048],['in',0.0254]]},
+      {name:'应力/模量',units:[['MPa',1000000],['GPa',1000000000],['Pa',1,0,'基准单位'],['kPa',1000],['N/mm²',1000000],['kgf/cm²',98066.5],['bar',100000],['psi',6894.757293168361],['ksi',6894757.293168361]]},
+      {name:'质量',units:[['t',1000],['kg',1,0,'基准单位'],['g',0.001],['lb',0.45359237]]},
+      {name:'密度',units:[['t/m³',1000],['kg/m³',1,0,'基准单位'],['g/cm³',1000],['lb/ft³',16.01846337396014]]},
+      {name:'弯矩/扭矩',units:[['kN·m',1000],['N·m',1,0,'基准单位'],['tf·m',9806.65],['kip·ft',1355.8179483314004],['lbf·ft',1.3558179483314003]]},
+      {name:'线荷载',units:[['kN/m',1000],['tf/m',9806.65],['N/mm',1000],['kgf/m',9.80665],['kip/ft',14593.902937206363],['lbf/ft',14.593902937206364],['N/m',1,0,'基准单位']]},
+      {name:'面积',units:[['mm²',1e-06],['cm²',0.0001],['m²',1,0,'基准单位'],['in²',0.00064516],['ft²',0.09290304]]},
+      {name:'惯性矩',units:[['mm⁴',1e-12],['cm⁴',1e-08],['m⁴',1,0,'基准单位'],['in⁴',4.162314256e-07]]},
+      {name:'截面模量',units:[['mm³',1e-09],['cm³',1e-06],['m³',1,0,'基准单位'],['in³',1.6387064e-05]]},
+      {name:'温度',units:[['°C',1,0,'基准单位'],['K',1,-273.15,'°C = K − 273.15'],['°F',0.5555555555555556,-17.77777777777778,'°C = (℉ − 32) × 5/9']]},
+      {name:'角度',units:[['°',0.017453292519943295,0,'π/180'],['rad',1,0,'基准单位']]}
     ];
+    /*FACTORY:END*/
+
+    function cloneCats(src) {
+      var out = [];
+      for (var i = 0; i < src.length; i++) {
+        var us = [];
+        for (var j = 0; j < src[i].units.length; j++) {
+          var u = src[i].units[j];
+          us.push([u[0], u[1], u[2] || 0, u[3] || '']);
+        }
+        out.push({ name: src[i].name, units: us });
+      }
+      return out;
+    }
+    var CATS = cloneCats(FACTORY);
+    var dictMsg = '';
+
+    function stripJsonComments(text) {
+      if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+      var out = '', i = 0, n = text.length, inStr = false, esc = false;
+      while (i < n) {
+        var ch = text.charAt(i), nx = text.charAt(i + 1);
+        if (inStr) {
+          out += ch;
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === '"') inStr = false;
+          i++;
+        } else if (ch === '"') { inStr = true; out += ch; i++; }
+        else if (ch === '/' && nx === '/') {
+          while (i < n && text.charAt(i) !== '\n') i++;
+        } else { out += ch; i++; }
+      }
+      return out;
+    }
+    function parseUnitRaw(v) {
+      if (Array.isArray(v)) {
+        if (v.length < 2) return null;
+        return { name: v[0], mul: v[1], add: v.length > 2 ? v[2] : 0, note: v.length > 3 ? v[3] : '' };
+      }
+      if (v && typeof v === 'object') {
+        return {
+          name: v.name, mul: v.mul,
+          add: (v.add === undefined || v.add === null || v.add === '') ? 0 : v.add,
+          note: (v.note === undefined || v.note === null) ? '' : v.note
+        };
+      }
+      return null;
+    }
+    function loadDictionary(text) {
+      var errors = [], data;
+      try { data = JSON.parse(stripJsonComments(text)); }
+      catch (e) { return { cats: null, errors: ['JSON 解析失败：' + (e && e.message ? e.message : e)] }; }
+      if (!data || typeof data !== 'object' || !Array.isArray(data.categories))
+        return { cats: null, errors: ['顶层缺少 categories 数组'] };
+      var cats = [], seenCat = {};
+      data.categories.forEach(function (raw, ci) {
+        var cname = raw && typeof raw.name === 'string' ? raw.name.trim() : '';
+        var where = '第 ' + (ci + 1) + ' 个类别' + (cname ? '「' + cname + '」' : '');
+        if (!cname) { errors.push(where + '：类别名不能为空，已忽略'); return; }
+        if (seenCat[cname]) { errors.push(where + '：类别名重复，已忽略'); return; }
+        if (!Array.isArray(raw.units) || !raw.units.length) { errors.push(where + '：没有单位，已忽略'); return; }
+        var units = [], seenU = {}, bases = 0, okUnits = 0;
+        raw.units.forEach(function (ru, ui) {
+          var o = parseUnitRaw(ru);
+          var uname = o && typeof o.name === 'string' ? o.name.trim() : '';
+          var uw = where + ' / 第 ' + (ui + 1) + ' 个单位' + (uname ? '「' + uname + '」' : '');
+          if (!o || !uname) { errors.push(uw + '：单位名不能为空，已忽略'); return; }
+          if (seenU[uname]) { errors.push(uw + '：单位名重复，已忽略'); return; }
+          var mul = Number(o.mul), add = Number(o.add);
+          if (o.mul === '' || o.mul === null || o.mul === undefined || !isFinite(mul) || mul === 0) {
+            errors.push(uw + '：mul 必须是非零数值，已忽略'); return;
+          }
+          if (o.add !== '' && o.add !== null && o.add !== undefined && !isFinite(add)) {
+            errors.push(uw + '：add 必须是数值，已忽略'); return;
+          }
+          seenU[uname] = 1;
+          if (mul === 1 && add === 0) bases++;
+          units.push([uname, mul, add, String(o.note === undefined || o.note === null ? '' : o.note)]);
+          okUnits++;
+        });
+        if (!okUnits) { errors.push(where + '：没有可用单位，已忽略'); return; }
+        if (bases !== 1) { errors.push(where + '：必须有且仅有一个基准单位（mul=1, add=0），现有 ' + bases + ' 个，已忽略'); return; }
+        seenCat[cname] = 1;
+        cats.push({ name: cname, units: units });
+      });
+      if (!cats.length) return { cats: null, errors: errors.length ? errors : ['没有可用类别'] };
+      return { cats: cats, errors: errors };
+    }
+    function renderDictMsg() {
+      var el = document.getElementById('ucDictMsg');
+      if (!el) return;
+      el.textContent = dictMsg || '';
+      el.style.display = dictMsg ? 'block' : 'none';
+    }
+    function applyDictionary(status, b64) {
+      if (status === 'ok') {
+        var text = '';
+        try {
+          var bin = atob(b64 || '');
+          var bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          text = new TextDecoder('utf-8').decode(bytes);
+        } catch (e) { status = 'error'; }
+        if (status === 'ok') {
+          var r = loadDictionary(text);
+          if (!r.cats) {
+            CATS = cloneCats(FACTORY);
+            dictMsg = 'unitconv.json 无法使用（' + r.errors[0] + '），已用出厂词典';
+          } else {
+            CATS = r.cats;
+            dictMsg = r.errors.length ? ('unitconv.json 有 ' + r.errors.length + ' 条已忽略：' + r.errors[0] + (r.errors.length > 1 ? ' 等' : '')) : '';
+          }
+          renderDictMsg();
+          return;
+        }
+      }
+      CATS = cloneCats(FACTORY);
+      dictMsg = (status === 'missing') ? '' : 'unitconv.json 读取失败，已用出厂词典';
+      renderDictMsg();
+    }
+    function requestDict() {
+      var host = window.chrome && window.chrome.webview;
+      if (host && host.postMessage) host.postMessage('uc-get-dict');
+    }
+    function afterDict() {
+      if (!ov || ov.style.display !== 'flex') return;
+      var idx = 0;
+      for (var i = 0; i < CATS.length; i++) if (CATS[i].name === curCatName) idx = i;
+      curCat = idx;
+      var c = CATS[idx], opts = c.units.map(function (u) { return u[0]; });
+      var f = opts.indexOf(fromSel.value) >= 0 ? fromSel.value : ((last && last.from && opts.indexOf(last.from) >= 0) ? last.from : opts[0]);
+      var t = opts.indexOf(toSel.value) >= 0 ? toSel.value : (opts[1] || opts[0]);
+      switchCat(idx, f, t);
+    }
+    window.__ucDict = function (status, b64) {
+      applyDictionary(status, b64);
+      afterDict();
+    };
 
     function num(v, sig) {
       if (!isFinite(v)) return '—';
@@ -1723,8 +1868,13 @@
       var n = Number(out);
       return isFinite(n) ? n : null;
     }
-    function toC(u, x) { return u === '°F' ? (x - 32) * 5 / 9 : (u === 'K' ? x - 273.15 : x); }
-    function fromC(u, c) { return u === '°F' ? c * 9 / 5 + 32 : (u === 'K' ? c + 273.15 : c); }
+    function unitOf(c, name) {
+      for (var i = 0; i < c.units.length; i++) if (c.units[i][0] === name) return c.units[i];
+      return null;
+    }
+    function sameUnit(a, b) {
+      return !!a && !!b && a[1] === b[1] && (a[2] || 0) === (b[2] || 0);
+    }
 
     var mem = {}, last = null;
     try { last = JSON.parse(localStorage.getItem(UC_KEY) || 'null'); } catch (e) { last = null; }
@@ -1737,6 +1887,7 @@
         '<div class="uc-head"><span class="t" id="ucTitle">单位换算</span><span class="s">有限元常用</span>' +
           '<button type="button" class="uc-x" id="ucClose" title="关闭 (Esc)">✕</button></div>' +
         '<div class="uc-chips" id="ucCats"></div>' +
+        '<div id="ucDictMsg" class="uc-dmsg"></div>' +
         '<div id="ucBody">' +
           '<div class="uc-duo">' +
             '<div class="uc-side"><div class="cap">从</div>' +
@@ -1760,13 +1911,9 @@
     var fromSel = document.getElementById('ucFrom'), toSel = document.getElementById('ucTo');
     var catsEl = document.getElementById('ucCats'), stepsEl = document.getElementById('ucSteps');
     var tgtEl = document.getElementById('ucTgt'), footTxt = document.getElementById('ucFootTxt');
-    var curCat = 0, curOut = null;
+    var curCat = 0, curCatName = '', curOut = null;
 
     function cat() { return CATS[curCat]; }
-    function unitFactor(c, u) {
-      for (var i = 0; i < c.units.length; i++) if (c.units[i][0] === u) return c.units[i][1];
-      return 1;
-    }
     function findUnit(label) {
       if (!label) return null;
       label = String(label).trim();
@@ -1808,6 +1955,7 @@
     function switchCat(i, fromU, toU) {
       curCat = i;
       var c = cat();
+      curCatName = c.name;
       var opts = c.units.map(function (u) { return u[0]; });
       fromSel.innerHTML = '';
       toSel.innerHTML = '';
@@ -1822,7 +1970,7 @@
       if (opts.indexOf(t) < 0) t = opts[1] || opts[0];
       if (t === f && opts.length > 1) {
         for (var k = 0; k < opts.length; k++) {
-          if (c.affine || unitFactor(c, opts[k]) !== unitFactor(c, f)) { t = opts[k]; break; }
+          if (!sameUnit(unitOf(c, opts[k]), unitOf(c, f))) { t = opts[k]; break; }
         }
         if (t === f) t = opts[(opts.indexOf(f) + 1) % opts.length];
       }
@@ -1835,7 +1983,7 @@
     function remember() {
       var c = cat();
       mem[c.name] = { from: fromSel.value, to: toSel.value };
-      last = { cat: curCat, from: fromSel.value, to: toSel.value };
+      last = { cat: curCat, catName: c.name, from: fromSel.value, to: toSel.value };
       try { localStorage.setItem(UC_KEY, JSON.stringify(last)); } catch (e) {}
     }
 
@@ -1863,54 +2011,54 @@
         stepLine('提示', ['请输入数字，例如 850 或 1.25e3']);
         return;
       }
-      var out;
-      if (c.affine) {
-        var cel = toC(from, x);
-        out = fromC(to, cel);
-        if (from === to) {
-          stepLine('单位相同', [num(x, 10) + ' ' + from + ' = ' + num(out, 6) + ' ' + to]);
-        } else {
-          if (from !== '°C') {
-            var segs1;
-            if (from === '°F') segs1 = [num(x, 8) + ' − 32 = ', [num(x - 32, 8) + ' °F'], '　→ ×5/9 = ', [num(cel, 8) + ' °C']];
-            else segs1 = [num(x, 8) + ' − 273.15 = ', [num(cel, 8) + ' °C']];
-            stepLine('① 化到 °C', segs1);
-          }
-          if (to !== '°C') {
-            var segs2;
-            if (to === '°F') segs2 = [num(cel, 8) + ' × 9/5 + 32 = ', [num(out, 6) + ' °F']];
-            else segs2 = [num(cel, 8) + ' + 273.15 = ', [num(out, 6) + ' K']];
-            stepLine(from !== '°C' ? '② 换到 ' + to : '① 换到 ' + to, segs2);
-          }
-          if (to === '°C' && from !== '°C') {
-            // 结果已在 ① 的最后一段
-          }
-        }
-      } else {
-        var f1 = unitFactor(c, from), f2 = unitFactor(c, to);
-        var ratio = f1 / f2;
+      var fu = unitOf(c, from), tu = unitOf(c, to);
+      if (!fu || !tu) { outEl.textContent = '—'; curOut = null; return; }
+      var base = null, affine = false;
+      for (var i = 0; i < c.units.length; i++) {
+        if (c.units[i][1] === 1 && (c.units[i][2] || 0) === 0) base = c.units[i];
+        if ((c.units[i][2] || 0) !== 0) affine = true;
+      }
+      var fMul = fu[1], fAdd = fu[2] || 0, tMul = tu[1], tAdd = tu[2] || 0;
+      var baseVal = x * fMul + fAdd;
+      var out = (baseVal - tAdd) / tMul;
+      if (from === to || sameUnit(fu, tu)) {
+        out = x;
+        stepLine('单位相同', ['数值不变：' + num(x, 8) + ' ' + from]);
+      } else if (!affine) {
+        var ratio = fMul / tMul;
         out = x * ratio;
-        if (from === to) {
-          stepLine('单位相同', ['数值不变：' + num(x, 8) + ' ' + from]);
+        stepLine('① 取系数', ['1 ' + from + ' = ' + num(ratio, 8) + ' ' + to]);
+        stepLine('② 相乘', [num(x, 8) + ' × ' + num(ratio, 8) + ' = ', [num(out, 6)]]);
+        stepLine('③ 写回', [num(out, 6) + ' ' + to]);
+      } else {
+        var bs = base ? base[0] : '';
+        if (bs && sameUnit(fu, base)) {
+          stepLine('① 基准单位', [num(x, 8) + ' ' + from + ' 已是基准 ' + bs]);
         } else {
-          stepLine('① 取系数', ['1 ' + from + ' = ' + num(ratio, 8) + ' ' + to]);
-          stepLine('② 相乘', [num(x, 8) + ' × ' + num(ratio, 8) + ' = ', [num(out, 6)]]);
-          stepLine('③ 写回', [num(out, 6) + ' ' + to]);
+          stepLine('① 化到基准 ' + bs, [num(x, 8) + ' × ' + num(fMul, 7) + (fAdd !== 0 ? ' + (' + num(fAdd, 7) + ')' : '') + ' = ', [num(baseVal, 8) + ' ' + bs]]);
+        }
+        if (bs && sameUnit(tu, base)) {
+          stepLine('② 换到 ' + to, ['等于基准值：' + num(out, 6) + ' ' + to]);
+        } else {
+          stepLine('② 换到 ' + to, ['(' + num(baseVal, 8) + (tAdd !== 0 ? ' − (' + num(tAdd, 7) + ')' : '') + ') ÷ ' + num(tMul, 7) + ' = ', [num(out, 6) + ' ' + to]]);
         }
       }
+      var notes = [];
+      if (fu[3]) notes.push(from + '：' + fu[3]);
+      if (tu[3] && tu[3] !== fu[3]) notes.push(to + '：' + tu[3]);
+      if (notes.length) stepLine('备注', [notes.join('；')]);
       curOut = out;
       outEl.textContent = num(out, 6);
       outEl.title = num(out, 12) + ' ' + to;
       footTxt.textContent = num(x, 8) + ' ' + from + ' = ' + num(out, 6) + ' ' + to;
     }
-
     function persist() { remember(); }
     fromSel.addEventListener('change', function () {
       if (fromSel.value === toSel.value) {
-        // 源与目标相同则把目标挪到下一个不同系数的单位
+        // 源与目标相同则把目标挪到下一个不同 (mul, add) 的单位
         var c = cat(), opts = c.units.map(function (u) { return u[0]; });
         for (var k = 0; k < opts.length; k++) {
-          if (opts[k] !== fromSel.value && (c.affine || unitFactor(c, opts[k]) !== unitFactor(c, fromSel.value))) { toSel.value = opts[k]; break; }
+          if (opts[k] !== fromSel.value && !sameUnit(unitOf(c, opts[k]), unitOf(c, fromSel.value))) { toSel.value = opts[k]; break; }
         }
       }
       persist(); convert();
@@ -1925,6 +2073,7 @@
     function status(text, err) { setStatus(text, err); }
     function closeDialog() { ov.style.display = 'none'; }
     function openDialog() {
+      requestDict();
       // 取当前选中格：数值带进输入框；右/左邻格的单位文字用来预选分类与源单位
       var sel = rcGetSel(), prefill = null, hint = null;
       if (sel) {
@@ -1938,7 +2087,10 @@
           if (typeof sv === 'string' || typeof sv === 'number') hint = findUnit(String(sv));
         }
       }
-      var ci = (last && typeof last.cat === 'number' && CATS[last.cat]) ? last.cat : 0;
+      var ci = 0;
+      if (last && last.catName) {
+        for (var li = 0; li < CATS.length; li++) if (CATS[li].name === last.catName) { ci = li; break; }
+      } else if (last && typeof last.cat === 'number' && CATS[last.cat]) ci = last.cat;
       if (hint) ci = hint.cat;
       curCat = ci;
       var c = cat();
