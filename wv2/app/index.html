@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.3</title>
+<title>Excel 计算器 v5.4</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -239,11 +239,24 @@
   #updActs button.pri:hover { filter:brightness(1.08); }
   #updActs button.mini { border:0; background:none; color:var(--uc-muted,#7b8b99); padding:0 3px; height:22px; font-size:11.5px; text-decoration:underline; }
   #updActs button.mini:hover { color:var(--uc-ink,#12263a); background:none; }
+  /* ---------- 页内确认框（替代 window.confirm，WebView2 也稳定可见） ---------- */
+  #askMask { position:fixed; inset:0; background:rgba(10,22,36,.36); display:none; align-items:center; justify-content:center; z-index:100001; }
+  #askMask.on { display:flex; }
+  #askBox { width:calc(100% - 30px); max-width:340px; background:var(--uc-card,#fff); border:1px solid var(--uc-line,#e3e8ee); border-radius:10px; box-shadow:0 12px 34px rgba(8,24,40,.3); padding:15px 17px 13px; color:var(--uc-ink,#12263a); font:13px/1.65 "Microsoft YaHei","Segoe UI",sans-serif; }
+  #askTitle { margin:0 0 6px; font-size:14.5px; font-weight:600; }
+  #askMsg { font-size:12.5px; word-break:break-word; color:var(--uc-ink,#12263a); }
+  #askActs { display:flex; gap:8px; justify-content:flex-end; margin-top:14px; }
+  #askActs button { height:29px; padding:0 14px; border-radius:5px; border:1px solid var(--uc-input,#c5d0dc); background:var(--uc-card,#fff); color:var(--uc-ink,#12263a); font:12px "Microsoft YaHei","Segoe UI",sans-serif; cursor:pointer; }
+  #askActs button:hover { background:var(--uc-soft,#f3f6f9); }
+  #askActs button.pri { background:var(--accent,#1d6bb8); border-color:var(--accent,#1d6bb8); color:#fff; font-weight:600; }
+  #askActs button.pri:hover { filter:brightness(1.08); }
+  #askActs button.danger { background:#c62828; border-color:#c62828; color:#fff; font-weight:600; }
+  #askActs button.danger:hover { filter:brightness(1.1); }
 </style>
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.3">表格</span>
+  <span id="title" title="Excel 计算器 v5.4">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -267,6 +280,16 @@
 </div>
 <div id="luckysheet"></div>
 <div id="err"></div>
+<div id="askMask" role="dialog" aria-modal="true" aria-labelledby="askTitle">
+  <div id="askBox">
+    <h3 id="askTitle">请确认</h3>
+    <div id="askMsg"></div>
+    <div id="askActs">
+      <button id="askCancel" type="button">取消</button>
+      <button id="askOk" type="button" class="pri">确定</button>
+    </div>
+  </div>
+</div>
 <div id="updMask" role="dialog" aria-modal="true" aria-labelledby="updTitle">
   <div id="updBox">
     <h3 id="updTitle">检查更新</h3>
@@ -831,7 +854,9 @@
       showtoolbar: false,       // 计算工具：不要字体/颜色/对齐等格式工具栏
       showinfobar: false,
       showstatisticBar: false,
-      showsheetbar: !!showSheetBar, // 默认单表不显示；打开多表工作簿时才显示底部工作表标签
+      showsheetbar: true,       // 底部工作表栏常驻：+ 新增工作表，右键标签可重命名/复制/删除
+      showsheetbarConfig: { add: true, menu: true, sheet: true },
+      sheetRightClickConfig: { delete: true, copy: true, rename: true, color: false, hide: false, move: false },
       enableAddRow: false,
       enableAddBackTop: false,
       userInfo: '',
@@ -1338,7 +1363,8 @@
       save();
       var wb = buildWorkbook();
       var base = (openedName || '').replace(/\.(xlsx|xlsm|xls|csv)$/i, '');
-      var name = (base || '计算表') + '-' + stamp() + '.xlsx';
+      // 默认用原名（不再加时间戳）；保存对话框可直接覆盖原文件或改名另存
+      var name = (base || '计算表') + '.xlsx';
       var b64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64', compression: true });
       try { b64 = embedNoteImages(b64); }
       catch (eN) { embedNoteWarn = '图片未能写入: ' + (eN && eN.message ? eN.message : eN); }
@@ -1561,14 +1587,59 @@
     inp.click();
   }
 
+  /* ---------- 页内确认框：返回 Promise<boolean> ---------- */
+  var askMask = document.getElementById('askMask');
+  var askTitleEl = document.getElementById('askTitle');
+  var askMsgEl = document.getElementById('askMsg');
+  var askOkBtn = document.getElementById('askOk');
+  var askCancelBtn = document.getElementById('askCancel');
+  var askResolve = null;
+  function askConfirm(opts) {
+    opts = opts || {};
+    return new Promise(function (resolve) {
+      if (askResolve) { try { askResolve(false); } catch (e) {} askResolve = null; }
+      askTitleEl.textContent = opts.title || '请确认';
+      askMsgEl.textContent = opts.msg || '';
+      var okText = opts.ok || '确定';
+      askOkBtn.textContent = okText;
+      askOkBtn.className = opts.danger ? 'danger' : 'pri';
+      askResolve = resolve;
+      askMask.classList.add('on');
+      setTimeout(function () { try { askCancelBtn.focus(); } catch (e) {} }, 0);
+    });
+  }
+  function askClose(result) {
+    askMask.classList.remove('on');
+    var r = askResolve;
+    askResolve = null;
+    if (r) r(!!result);
+  }
+  askOkBtn.addEventListener('click', function () { askClose(true); });
+  askCancelBtn.addEventListener('click', function () { askClose(false); });
+  askMask.addEventListener('click', function (e) { if (e.target === askMask) askClose(false); });
+  document.addEventListener('keydown', function (e) {
+    if (!askMask.classList.contains('on')) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); askClose(false); }
+    else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); askClose(true); }
+  }, true);
+  window.__askConfirm = askConfirm;
+
   var openBtn = document.getElementById('openBtn');
   openBtn.addEventListener('click', function () {
-    var host = window.chrome && window.chrome.webview;
-    if (host && host.postMessage) {
-      setStatus('选择 Excel 文件…');
-      host.postMessage('open-xlsx');
+    function doOpen() {
+      var host = window.chrome && window.chrome.webview;
+      if (host && host.postMessage) {
+        setStatus('选择 Excel 文件…');
+        host.postMessage('open-xlsx');
+      } else {
+        openInBrowser();
+      }
+    }
+    if (workbookHasContent()) {
+      askConfirm({ title: '打开 Excel', msg: '打开文件将替换当前表格的全部内容（未保存的数据无法恢复），继续？', ok: '继续打开', danger: true })
+        .then(function (ok) { if (ok) doOpen(); });
     } else {
-      openInBrowser();
+      doOpen();
     }
   });
 
@@ -1596,21 +1667,24 @@
 
   var newBtn = document.getElementById('newBtn');
   newBtn.addEventListener('click', function () {
-    if (workbookHasContent()) {
-      var ok = true;
-      try { ok = window.confirm('新建将清空当前表格的内容（未保存的数据无法恢复），继续？'); } catch (e) {}
-      if (!ok) return;
-    }
-    try {
-      applyWorkbookData(defaultData());
-      openedName = '';
-      updateTitle();
-      setStatus('已新建空白表格');
-      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-        window.chrome.webview.postMessage('get-mirror');
+    function doNew() {
+      try {
+        applyWorkbookData(defaultData());
+        openedName = '';
+        updateTitle();
+        setStatus('已新建空白表格');
+        if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+          window.chrome.webview.postMessage('get-mirror');
+        }
+      } catch (e) {
+        setStatus('新建失败：' + (e && e.message ? e.message : e), true);
       }
-    } catch (e) {
-      setStatus('新建失败：' + (e && e.message ? e.message : e), true);
+    }
+    if (workbookHasContent()) {
+      askConfirm({ title: '新建空白表格', msg: '新建将清空当前表格的全部内容（未保存的数据无法恢复），继续？', ok: '清空并新建', danger: true })
+        .then(function (ok) { if (ok) doNew(); });
+    } else {
+      doNew();
     }
   });
 

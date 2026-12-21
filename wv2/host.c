@@ -125,6 +125,7 @@ static int g_hover = 0;             /* 0 无 / 2 复制 / 4 可拖动区 */
 static int g_tracking = 0;          /* TrackMouseEvent 已注册 */
 static wchar_t *g_pend_b64 = NULL;  /* 待保存的 xlsx base64（由页面消息排队到消息循环里处理） */
 static wchar_t g_pend_name[128] = L"";
+static wchar_t g_last_dir[MAX_PATH * 2] = L"";  /* 最近打开/保存对话框所在目录，下次默认回到这里 */
 static int g_timer_div = 0;
 static int g_sync_dirty = 0;   /* 底栏输入有未推给表格的内容 */
 static int g_sync_timer_on = 0;
@@ -831,6 +832,7 @@ static void do_save_pending(void) {
     ofn.nMaxFile = MAX_PATH * 2;
     ofn.lpstrDefExt = L"xlsx";
     ofn.lpstrTitle = L"保存为 Excel 文件";
+    ofn.lpstrInitialDir = g_last_dir[0] ? g_last_dir : NULL;
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     if (!GetSaveFileNameW(&ofn)) {
         free(bytes);
@@ -848,6 +850,13 @@ static void do_save_pending(void) {
     }
     free(bytes);
     wchar_t msg[600];
+    {
+        wchar_t dirbuf[MAX_PATH * 2];
+        wcsncpy(dirbuf, file, MAX_PATH * 2 - 1);
+        dirbuf[MAX_PATH * 2 - 1] = 0;
+        wchar_t *sl = wcsrchr(dirbuf, L'\\');
+        if (sl) { *sl = 0; wcsncpy(g_last_dir, dirbuf, MAX_PATH * 2 - 1); g_last_dir[MAX_PATH * 2 - 1] = 0; }
+    }
     if (ok) swprintf(msg, 600, L"已保存：%ls", file);
     else swprintf(msg, 600, L"保存失败，无法写入：%ls", file);
     save_feedback(ok, msg);
@@ -893,10 +902,18 @@ static void do_open_pending(void) {
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH * 2;
     ofn.lpstrTitle = L"打开 Excel 文件";
+    ofn.lpstrInitialDir = g_last_dir[0] ? g_last_dir : NULL;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     if (!GetOpenFileNameW(&ofn)) {
         open_feedback(0, L"已取消打开");
         return;
+    }
+    {
+        wchar_t dirbuf[MAX_PATH * 2];
+        wcsncpy(dirbuf, file, MAX_PATH * 2 - 1);
+        dirbuf[MAX_PATH * 2 - 1] = 0;
+        wchar_t *sl = wcsrchr(dirbuf, L'\\');
+        if (sl) { *sl = 0; wcsncpy(g_last_dir, dirbuf, MAX_PATH * 2 - 1); g_last_dir[MAX_PATH * 2 - 1] = 0; }
     }
 
     HANDLE f = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
@@ -1034,7 +1051,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.3"
+#define APP_VERSION L"5.4"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -1125,6 +1142,37 @@ static void reg_set_sz(const wchar_t *name, const wchar_t *val) {
     else
         RegDeleteValueW(k, name);
     RegCloseKey(k);
+}
+
+/* 64 位注册表值：记录上次检查更新的 Unix 时间戳（用于每天最多自动检查一次） */
+static unsigned long long reg_get_qw(const wchar_t *name, int *found) {
+    HKEY k;
+    unsigned long long v = 0;
+    DWORD type = 0, sz = sizeof(v);
+    if (found) *found = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
+    if (RegQueryValueExW(k, name, NULL, &type, (BYTE *)&v, &sz) == ERROR_SUCCESS && type == REG_QWORD) {
+        if (found) *found = 1;
+    }
+    RegCloseKey(k);
+    return v;
+}
+
+static void reg_set_qw(const wchar_t *name, unsigned long long v) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS)
+        return;
+    RegSetValueExW(k, name, 0, REG_QWORD, (const BYTE *)&v, sizeof(v));
+    RegCloseKey(k);
+}
+
+static unsigned long long now_unix(void) {
+    FILETIME ft;
+    ULARGE_INTEGER u;
+    GetSystemTimeAsFileTime(&ft);
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return (u.QuadPart - 116444736000000000ULL) / 10000000ULL;
 }
 
 static void upd_today(wchar_t *buf, size_t cap) {
@@ -1274,6 +1322,14 @@ static DWORD WINAPI upd_check_thread(LPVOID arg) {
 
 static void upd_auto_check(void) {
     if (!UPD_LATEST_URL[0] || g_upd_busy) return;
+    /* 自动检查节流：距上次检查（自动或手动）不足 24 小时则跳过；手动检查不受限制 */
+    {
+        int found = 0;
+        unsigned long long last = reg_get_qw(L"UpdLastCheck", &found);
+        unsigned long long now = now_unix();
+        if (found && last <= now && now - last < 86400ULL) return;
+        reg_set_qw(L"UpdLastCheck", now);
+    }
     g_upd_busy = 1;
     HANDLE t = CreateThread(NULL, 0, upd_check_thread, (LPVOID)0, 0, NULL);
     if (t) CloseHandle(t);
@@ -1281,6 +1337,7 @@ static void upd_auto_check(void) {
 }
 
 static void upd_manual_check(void) {
+    if (UPD_LATEST_URL[0]) reg_set_qw(L"UpdLastCheck", now_unix());
     if (!UPD_LATEST_URL[0]) {
         upd_push(L"error", L"\u6b64\u7248\u672c\u672a\u914d\u7f6e\u66f4\u65b0\u670d\u52a1\u5668", L"check");
         show_panel();
@@ -1340,7 +1397,7 @@ static int upd_write_script(const wchar_t *zip, wchar_t *ps_path, size_t cap) {
     upd_ps_esc(zip, ez, 700);
     upd_ps_esc(target, tz, 700);
 
-    size_t sc_cap = 16000;
+    size_t sc_cap = 32000;
     wchar_t *sc = (wchar_t *)malloc(sc_cap * sizeof(wchar_t));
     if (!sc) return 0;
     sc[0] = 0;
@@ -1356,27 +1413,54 @@ static int upd_write_script(const wchar_t *zip, wchar_t *ps_path, size_t cap) {
         L"if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }\r\n"
         L"Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force\r\n"
         L"$files = @('ExcelCalc.exe','UnitConvEditor.exe','WebView2Loader.dll','unitconv-editor.html','\u5355\u4f4d\u8bcd\u5178\u89c4\u8303.md')\r\n"
+        L"$appSrc = Join-Path $stage 'app'\r\n"
+        L"$appDst = Join-Path $target 'app'\r\n"
+        L"$bak = Join-Path $target 'backup-prev'\r\n"
         L"$ok = $false\r\n"
-        L"for ($i = 0; $i -lt 40; $i++) {\r\n"
-        L"  $ok = $true\r\n"
-        L"  foreach ($f in $files) {\r\n"
-        L"    $src = Join-Path $stage $f\r\n"
-        L"    if (Test-Path -LiteralPath $src) {\r\n"
-        L"      try { Copy-Item -LiteralPath $src -Destination (Join-Path $target $f) -Force -ErrorAction Stop } catch { $ok = $false }\r\n"
+        L"if ((Test-Path -LiteralPath (Join-Path $stage 'ExcelCalc.exe')) -and (Test-Path -LiteralPath (Join-Path $appSrc 'index.html'))) {\r\n"
+        L"  $bakOk = $false\r\n"
+        L"  try {\r\n"
+        L"    if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction Stop }\r\n"
+        L"    New-Item -ItemType Directory -Path $bak -Force -ErrorAction Stop | Out-Null\r\n"
+        L"    foreach ($f in $files) {\r\n"
+        L"      $p = Join-Path $target $f\r\n"
+        L"      if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $bak $f) -Recurse -Force -ErrorAction Stop }\r\n"
+        L"    }\r\n"
+        L"    if (Test-Path -LiteralPath $appDst) { Copy-Item -LiteralPath $appDst -Destination (Join-Path $bak 'app') -Recurse -Force -ErrorAction Stop }\r\n"
+        L"    $bakOk = $true\r\n"
+        L"  } catch { $bakOk = $false }\r\n"
+        L"  if ($bakOk) {\r\n"
+        L"    for ($i = 0; $i -lt 40; $i++) {\r\n"
+        L"      $ok = $true\r\n"
+        L"      foreach ($f in $files) {\r\n"
+        L"        $src = Join-Path $stage $f\r\n"
+        L"        if (Test-Path -LiteralPath $src) {\r\n"
+        L"          try { Copy-Item -LiteralPath $src -Destination (Join-Path $target $f) -Force -ErrorAction Stop } catch { $ok = $false }\r\n"
+        L"        }\r\n"
+        L"      }\r\n"
+        L"      if (Test-Path -LiteralPath $appSrc) {\r\n"
+        L"        try {\r\n"
+        L"          if (Test-Path -LiteralPath $appDst) { Remove-Item -LiteralPath $appDst -Recurse -Force -ErrorAction Stop }\r\n"
+        L"          Copy-Item -LiteralPath $appSrc -Destination $appDst -Recurse -Force -ErrorAction Stop\r\n"
+        L"          if (-not (Test-Path -LiteralPath (Join-Path $appDst 'index.html'))) { $ok = $false }\r\n"
+        L"        } catch { $ok = $false }\r\n"
+        L"      }\r\n"
+        L"      if ($ok) { break }\r\n"
+        L"      Start-Sleep -Milliseconds 500\r\n"
         L"    }\r\n"
         L"  }\r\n"
-        L"  $appSrc = Join-Path $stage 'app'\r\n"
-        L"  $appDst = Join-Path $target 'app'\r\n"
-        L"  if (Test-Path -LiteralPath $appSrc) {\r\n"
+        L"  if (-not $ok) {\r\n"
         L"    try {\r\n"
-        L"      if (Test-Path -LiteralPath (Join-Path $appSrc 'index.html')) {\r\n"
-        L"        if (Test-Path -LiteralPath $appDst) { Remove-Item -LiteralPath $appDst -Recurse -Force -ErrorAction Stop }\r\n"
-        L"        Copy-Item -LiteralPath $appSrc -Destination $appDst -Recurse -Force -ErrorAction Stop\r\n"
+        L"      foreach ($f in $files) {\r\n"
+        L"        $b = Join-Path $bak $f\r\n"
+        L"        if (Test-Path -LiteralPath $b) { Copy-Item -LiteralPath $b -Destination (Join-Path $target $f) -Force -ErrorAction Stop }\r\n"
         L"      }\r\n"
-        L"    } catch { $ok = $false }\r\n"
+        L"      if (Test-Path -LiteralPath (Join-Path $bak 'app')) {\r\n"
+        L"        if (Test-Path -LiteralPath $appDst) { Remove-Item -LiteralPath $appDst -Recurse -Force -ErrorAction Stop }\r\n"
+        L"        Copy-Item -LiteralPath (Join-Path $bak 'app') -Destination $appDst -Recurse -Force -ErrorAction Stop\r\n"
+        L"      }\r\n"
+        L"    } catch {}\r\n"
         L"  }\r\n"
-        L"  if ($ok) { break }\r\n"
-        L"  Start-Sleep -Milliseconds 500\r\n"
         L"}\r\n"
         L"Start-Process -FilePath (Join-Path $target 'ExcelCalc.exe') -WorkingDirectory $target\r\n"
         L"Start-Sleep -Seconds 2\r\n"
@@ -3047,7 +3131,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.3");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.4");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 

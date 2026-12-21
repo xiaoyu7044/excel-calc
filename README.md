@@ -3,31 +3,31 @@
 Windows 任务栏上的算式条 + 随手可开的表格面板。  
 A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
 
-- 下载 / Download: [ExcelCalc-v5.3.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
+- 下载 / Download: [ExcelCalc-v5.4.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
 - 许可证 / License: [MIT](LICENSE)
 
 ## 功能特性
 
 ### 任务栏算式条（纯 Win32，常驻不占内存）
 
-- 贴在任务栏上：Win11 放在开始按钮左侧，Win10 嵌在通知区左侧；找不到任务栏时退回贴底的 AppBar
+- 贴在任务栏上：Win11 放在开始按钮左侧，Win10 嵌在通知区左侧；找不到任务栏时退回贴底的 AppBar；按住底栏（输入框外空白处）可拖到任意显示器
 - 跟随系统深浅色主题与强调色（任务栏、输入框、面板同步换色）
 - 输入算式回车即算，结果自动复制到剪贴板
 - 支持 `+ - * / % ^ ( )`、`sqrt sin cos tan sind cosd tand asin acos atan abs ln log log10 exp floor ceil round`、`pi`、`e`
 - 兼容中文输入法打出的全角符号：`× ÷ ％ ＾` 与全角括号/数字/小数点自动按半角算式计算
-- 左侧拖动点可把底栏拖到任意屏幕，松手吸附到该屏任务栏；位置按显示器保存，重启后恢复，并按目标屏 DPI 重算尺寸
 - 开机启动（托盘右键菜单）、托盘图标左键开合面板
 
 ### 表格面板（WebView2 + Luckysheet）
 
 - 点任务栏上的表格按钮 / 结果区 / 托盘图标弹出，点外部或按 Esc 收起
 - 底栏输入的算式或数字会实时同步到表格当前选中的单元格（`=` 开头按公式写入）
-- **新建**：清空当前表格，回到空白工作表（有内容时先确认）
-- **打开 Excel**：支持 `.xlsx / .xlsm / .xls / .csv`，导入多工作表、公式、数值、合并单元格、列宽行高、数字/日期格式（上限 5000 行 × 200 列、20 MB）
-- **保存 Excel**：把当前工作表导出为 `.xlsx`（公式、格式、列宽行高、合并单元格）
+- **新建**：清空当前表格，回到空白工作表（有内容时页内确认框确认，不依赖系统弹窗）
+- **打开 Excel**：支持 `.xlsx / .xlsm / .xls / .csv`，导入多工作表、公式、数值、合并单元格、列宽行高、数字/日期格式（上限 5000 行 × 200 列、20 MB）；当前表格有内容时先确认
+- **保存 Excel**：导出整个工作簿为 `.xlsx`（公式、格式、列宽行高、合并单元格、批注图片）；默认沿用原文件名并记住上次目录，可直接覆盖原文件或改名另存
+- **多工作表**：底部工作表栏常驻，`+` 新增工作表，右键标签可重命名 / 复制 / 删除
 - 公式场景自动把全角符号转半角（字符串字面量内保持原样），普通文本不改写；支持中文输入法组合输入
 - 面板隐藏后闲置 5 分钟自动释放 WebView2 内存
-- **可选自动更新**：若构建时通过 `-DAPP_UPDATE_URL=L"https://你的更新源/..."` 或私有文件 `wv2/update_url.local` 注入了更新源，程序会在启动时后台检查最新版（托盘气泡提示，点托盘打开面板查看），托盘/底栏右键菜单也有「检查更新」；下载后校验 SHA-256，询问「立即更新 / 稍后 / 跳过此版本 / 今天不再提醒」，确认后自动替换程序并重启。只更新程序文件，不动 `unitconv.json`（单位词典）和表格数据。**开源源码不含任何更新服务器地址，默认构建不启用在线更新。**
+- **可选自动更新**：若构建时通过 `-DAPP_UPDATE_URL=L"https://你的更新源/..."` 或私有文件 `wv2/update_url.local` 注入了更新源，程序会在启动时后台检查最新版（每天最多自动检查一次，手动检查不受限制；托盘气泡提示，点托盘打开面板查看），托盘/底栏右键菜单也有「检查更新」；下载后校验 SHA-256，询问「立即更新 / 稍后 / 跳过此版本 / 今天不再提醒」，确认后先把旧版备份到 `backup-prev/` 再替换程序并重启，替换失败自动回滚旧版。只更新程序文件，不动 `unitconv.json`（单位词典）和表格数据。**开源源码不含任何更新服务器地址，默认构建不启用在线更新。**
 
 ## 运行要求
 
@@ -36,13 +36,13 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 ## 安装使用
 
-1. 解压发布包 `ExcelCalc-v5.3.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
+1. 解压发布包 `ExcelCalc-v5.4.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
 2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
 3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
 
 ## 从源码构建
 
-在 Linux 上交叉编译（需要 `mingw-w64` 与 `zip`）：
+在 Linux 上交叉编译（需要 `mingw-w64`）：
 
 ```bash
 bash build_v4.sh
@@ -57,7 +57,7 @@ x86_64-w64-mingw32-gcc -O2 -mwindows -D_WIN32_WINNT=0x0A00 \
   -lgdi32 -luser32 -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -lcomdlg32 -lwinhttp -lbcrypt -lm -static
 ```
 
-产物：`ExcelCalc.exe`，需与 `WebView2Loader.dll` 和 `app/` 一起分发。
+产物：`ExcelCalc.exe`，需与 `WebView2Loader.dll` 和 `app/` 一起分发。打 ZIP 发布包用 `python3 pack_dist.py <版本号>`（打包脚本）。如需启用在线更新，在私有文件 `wv2/update_url.local` 写入更新源地址，`build_v4.sh` 会自动注入；公开源码默认不启用。
 
 ## 目录结构
 
@@ -67,11 +67,13 @@ wv2/
   app/                界面资源（Luckysheet、SheetJS 本地化，无 CDN）
   ExcelCalc.ico       图标
   sdk/                WebView2 SDK 头文件与 Loader
+  update_url.local    可选私有更新源（已 .gitignore，不随仓库发布）
+editor/               单位词典编辑器
 build_v4.sh           构建脚本
-dist/ExcelCalc-v5.3.zip 发布包
+pack_dist.py          发布包打包脚本
 ```
 
-更详细的实现说明见 [`wv2/源码说明.txt`](wv2/源码说明.txt)。
+`dist/` 为本地构建产物，不纳入版本控制。
 
 ## 第三方组件
 
@@ -93,9 +95,9 @@ dist/ExcelCalc-v5.3.zip 发布包
 
 ExcelCalc is a lightweight Windows utility consisting of:
 
-- A native Win32 formula bar docked to the taskbar (Win11: left of Start button, Win10: left of the notification area, AppBar fallback). Type an expression, press Enter, result is copied. Follows system light/dark theme and accent color. Drag the grip to move it to another monitor.
-- A spreadsheet panel rendered by WebView2 + Luckysheet. Synced with the bar input, supports New / Open Excel (`.xlsx/.xlsm/.xls/.csv`, multi-sheet, formulas, merges, column widths, row heights) and Save as Excel.
+- A native Win32 formula bar docked to the taskbar (Win11: left of Start button, Win10: left of the notification area, AppBar fallback). Type an expression, press Enter, result is copied. Follows system light/dark theme and accent color. Drag the bar (outside the input box) to move it to another monitor.
+- A spreadsheet panel rendered by WebView2 + Luckysheet. Synced with the bar input, supports New / Open Excel (`.xlsx/.xlsm/.xls/.csv`, multi-sheet, formulas, merges, column widths, row heights), multi-sheet management (bottom sheet bar: add, rename, copy, delete) and Save Excel (whole workbook, reuses the original file name and last folder). In-page confirmation dialogs guard New/Open when the sheet has content.
 - Full-width punctuation typed with a Chinese IME is normalized to half-width in formula contexts; IME composition input in cells is supported.
-- Auto-update (optional): if the build injects an update feed via `-DAPP_UPDATE_URL=L"https://..."` or the private file `wv2/update_url.local`, the app checks it in the background on startup (tray balloon, plus "Check for updates" in the tray/bar menu), verifies the download with SHA-256, asks before installing, and preserves `unitconv.json` and spreadsheet data. The open-source tree ships no update server address and online updates stay off by default.
+- Auto-update (optional): if the build injects an update feed via `-DAPP_UPDATE_URL=L"https://..."` or the private file `wv2/update_url.local`, the app checks it in the background on startup (at most once per day; manual checks are not throttled; tray balloon, plus "Check for updates" in the tray/bar menu), verifies the download with SHA-256, asks before installing, backs up the previous version to `backup-prev/` (auto-rollback on failure), and preserves `unitconv.json` and spreadsheet data. The open-source tree ships no update server address and online updates stay off by default.
 
 Requires Windows 10/11 x64 and WebView2 Runtime. Build with `bash build_v4.sh` using mingw-w64. Licensed under MIT.
