@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.1</title>
+<title>Excel 计算器 v5.2</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -216,11 +216,34 @@
   /* 词典提示（unitconv.json 出错/有条目被忽略时显示） */
   .uc-dmsg { display:none; margin:0 12px 6px; padding:5px 8px; border-radius:5px; background:#fff4e6;
              border:1px solid #f3d1a8; color:#8a4b08; font-size:11px; line-height:1.45; word-break:break-all; }
+
+  /* ---------- 自动更新弹窗 ---------- */
+  #updMask { position:fixed; inset:0; background:rgba(10,22,36,.36); display:none; align-items:center; justify-content:center; z-index:100000; }
+  #updMask.on { display:flex; }
+  #updBox { width:calc(100% - 26px); max-width:382px; background:var(--uc-card,#fff); border:1px solid var(--uc-line,#e3e8ee); border-radius:10px; box-shadow:0 12px 34px rgba(8,24,40,.3); padding:15px 17px 13px; color:var(--uc-ink,#12263a); font:13px/1.65 "Microsoft YaHei","Segoe UI",sans-serif; }
+  #updTitle { margin:0 0 6px; font-size:14.5px; font-weight:600; }
+  #updMsg { font-size:12.5px; color:var(--uc-ink,#12263a); word-break:break-word; }
+  #updMsg b { color:var(--uc-num,#0b4f93); font-weight:700; }
+  #updMsg .u-dim { color:var(--uc-muted,#7b8b99); font-size:12px; }
+  #updBars { margin-top:10px; }
+  #updBar { height:6px; border-radius:3px; background:var(--uc-soft,#eef2f6); border:1px solid var(--uc-line,#e3e8ee); overflow:hidden; display:none; }
+  #updBar.on { display:block; }
+  #updBar i { display:block; height:100%; width:0; background:var(--accent,#1d6bb8); transition:width .18s ease; }
+  #updPct { font-size:11.5px; color:var(--uc-muted,#7b8b99); margin-top:4px; display:none; }
+  #updPct.on { display:block; }
+  #updActs { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; align-items:center; margin-top:13px; }
+  #updActs:empty { display:none; }
+  #updActs button { height:29px; padding:0 12px; border-radius:5px; border:1px solid var(--uc-input,#c5d0dc); background:var(--uc-card,#fff); color:var(--uc-ink,#12263a); font:12px "Microsoft YaHei","Segoe UI",sans-serif; cursor:pointer; }
+  #updActs button:hover { background:var(--uc-soft,#f3f6f9); }
+  #updActs button.pri { background:var(--accent,#1d6bb8); border-color:var(--accent,#1d6bb8); color:#fff; font-weight:600; }
+  #updActs button.pri:hover { filter:brightness(1.08); }
+  #updActs button.mini { border:0; background:none; color:var(--uc-muted,#7b8b99); padding:0 3px; height:22px; font-size:11.5px; text-decoration:underline; }
+  #updActs button.mini:hover { color:var(--uc-ink,#12263a); background:none; }
 </style>
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.1">表格</span>
+  <span id="title" title="Excel 计算器 v5.2">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -244,6 +267,17 @@
 </div>
 <div id="luckysheet"></div>
 <div id="err"></div>
+<div id="updMask" role="dialog" aria-modal="true" aria-labelledby="updTitle">
+  <div id="updBox">
+    <h3 id="updTitle">检查更新</h3>
+    <div id="updMsg"></div>
+    <div id="updBars">
+      <div id="updBar"><i id="updBarIn"></i></div>
+      <div id="updPct"></div>
+    </div>
+    <div id="updActs"></div>
+  </div>
+</div>
 
 <script src="jquery.min.js"></script>
 <script src="luckysheet.umd.js"></script>
@@ -2196,10 +2230,109 @@
     setStatus(next ? '已钉住' : '已取消钉住');
   });
 
+  /* ---------- 自动更新（宿主检查网站 /api/software/7/latest） ---------- */
+  var updMask = document.getElementById('updMask');
+  var updTitle = document.getElementById('updTitle');
+  var updMsg = document.getElementById('updMsg');
+  var updBar = document.getElementById('updBar');
+  var updBarIn = document.getElementById('updBarIn');
+  var updPct = document.getElementById('updPct');
+  var updActs = document.getElementById('updActs');
+  var updNext = '';
+  function updPost(m) {
+    var h = window.chrome && window.chrome.webview;
+    if (h && h.postMessage) h.postMessage(m);
+  }
+  function updClose() { updMask.classList.remove('on'); }
+  function updBtn(label, cls, fn) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    if (cls) b.className = cls;
+    b.addEventListener('click', fn);
+    updActs.appendChild(b);
+    return b;
+  }
+  function updBarShow(on, pct) {
+    updBar.classList.toggle('on', !!on);
+    if (on) updBarIn.style.width = Math.max(0, Math.min(100, pct || 0)) + '%';
+    updPct.classList.toggle('on', !!on);
+    if (on) updPct.textContent = '已下载 ' + Math.max(0, Math.min(100, pct || 0)) + '%';
+  }
+  window.__upd = function (st, a, b) {
+    a = a == null ? '' : String(a);
+    b = b == null ? '' : String(b);
+    updActs.innerHTML = '';
+    if (st === 'checking') {
+      updTitle.textContent = '检查更新';
+      updMsg.textContent = '正在检查更新…';
+      updBarShow(false);
+      updMask.classList.add('on');
+      return;
+    }
+    if (st === 'latest') {
+      updTitle.textContent = '检查更新';
+      updMsg.innerHTML = '';
+      updMsg.appendChild(document.createTextNode('已是最新版本（v' + a + '）。'));
+      updBarShow(false);
+      updBtn('关闭', 'pri', updClose);
+      updMask.classList.add('on');
+      return;
+    }
+    if (st === 'available') {
+      updNext = b;
+      updTitle.textContent = '发现新版本 v' + b;
+      updMsg.innerHTML = '';
+      updMsg.appendChild(document.createTextNode('当前版本 v' + a + '，新版本 '));
+      var bb = document.createElement('b');
+      bb.textContent = 'v' + b;
+      updMsg.appendChild(bb);
+      updMsg.appendChild(document.createTextNode(' 已发布，是否现在更新？'));
+      var tip = document.createElement('div');
+      tip.className = 'u-dim';
+      tip.textContent = '更新只替换程序文件，不会动你的 unitconv.json（单位词典）和表格数据。';
+      updMsg.appendChild(tip);
+      updBarShow(false);
+      updBtn('立即更新', 'pri', function () { updPost('upd-install'); });
+      updBtn('稍后', '', function () { updPost('upd-dismiss'); updClose(); });
+      updBtn('跳过此版本', 'mini', function () { updPost('upd-skip|' + b); updClose(); });
+      updBtn('今天不再提醒', 'mini', function () { updPost('upd-snooze|' + b); updClose(); });
+      updMask.classList.add('on');
+      return;
+    }
+    if (st === 'downloading') {
+      updTitle.textContent = '正在更新' + (updNext ? ' v' + updNext : '');
+      updMsg.textContent = '正在下载更新包，请稍候…';
+      updBarShow(true, parseInt(a, 10) || 0);
+      updMask.classList.add('on');
+      return;
+    }
+    if (st === 'extracting') {
+      updTitle.textContent = '正在更新' + (updNext ? ' v' + updNext : '');
+      updMsg.textContent = '下载完成，正在解压并替换程序；ExcelCalc 会自动重启，请不要手动关闭。';
+      updBarShow(true, 100);
+      updMask.classList.add('on');
+      return;
+    }
+    if (st === 'error') {
+      updTitle.textContent = b === 'install' ? '更新失败' : '检查更新失败';
+      updMsg.textContent = a || '未知错误';
+      updBarShow(false);
+      updBtn('重试', 'pri', function () { updPost(b === 'install' ? 'upd-install' : 'upd-check'); });
+      updBtn('关闭', '', updClose);
+      updMask.classList.add('on');
+      return;
+    }
+  };
+  updMask.addEventListener('click', function (e) {
+    if (e.target === updMask) updClose();
+  });
+
   /* ---------- 宿主联动：主题同步 / 尺寸变化重排 ---------- */
   if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
     window.chrome.webview.postMessage('get-theme');
     window.chrome.webview.postMessage('get-pin');
+    window.chrome.webview.postMessage('upd-get');
   }
   if (window.ResizeObserver) {
     var roWait = 0;

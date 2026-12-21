@@ -31,6 +31,8 @@
 #include <string.h>
 #include <math.h>
 #include "WebView2.h"
+#include <winhttp.h>
+#include <bcrypt.h>
 
 /* ---------------- 常量 ---------------- */
 #define BAR_H 34
@@ -43,6 +45,7 @@
 #define IDM_TOGGLE 3001
 #define IDM_AUTOSTART 3003
 #define IDM_EXIT 3004
+#define IDM_CHECK_UPD 3005
 /* 设置子菜单：显示行数 / 字号 / 底栏位置 */
 #define IDM_ROWS_1 3101
 #define IDM_ROWS_2 3102
@@ -58,6 +61,7 @@
 #define WM_APPBAR (WM_APP + 2)
 #define WM_APP_SAVE (WM_APP + 3)
 #define WM_APP_OPEN (WM_APP + 4)
+#define WM_APP_UPD (WM_APP + 5)
 #define TIMER_TICK 1
 #define TIMER_SYNC 2
 
@@ -1028,6 +1032,504 @@ static void dict_send(void) {
     free(b64);
 }
 
+/* ==================== 自动更新 ==================== */
+/* 版本号：发版时同时改这里、page <title> 与顶栏 title */
+#define APP_VERSION L"5.2"
+#define UPD_LATEST_URL L"https://mc.mcgg.cc/api/software/7/latest"
+#define UPD_TMP_NAME L"ExcelCalcUpd"
+
+static void show_panel(void);
+
+typedef struct {
+    wchar_t ver[32];
+    wchar_t url[1024];
+    wchar_t sha[80];
+} UpdInfo;
+static UpdInfo g_upd;
+static int g_upd_have = 0;
+static int g_upd_busy = 0;
+static wchar_t g_upd_err[256];
+static int g_upd_show_on = 0;
+static wchar_t g_upd_st[32], g_upd_sa[200], g_upd_sb[100];
+
+static void upd_copy(wchar_t *dst, size_t cap, const wchar_t *src) {
+    if (!cap) return;
+    size_t i = 0;
+    if (src) for (; src[i] && i + 1 < cap; i++) dst[i] = src[i];
+    dst[i] = 0;
+}
+
+static void js_esc_w(const wchar_t *src, wchar_t *dst, size_t cap) {
+    size_t o = 0;
+    if (!cap) return;
+    for (const wchar_t *p = src ? src : L""; *p && o + 8 < cap; p++) {
+        wchar_t c = *p;
+        if (c == L'\\' || c == L'\'' || c == L'"') { dst[o++] = L'\\'; dst[o++] = c; }
+        else if (c == L'\n') { dst[o++] = L'\\'; dst[o++] = L'n'; }
+        else if (c == L'\r') { dst[o++] = L'\\'; dst[o++] = L'r'; }
+        else if (c == L'\t') { dst[o++] = L'\\'; dst[o++] = L't'; }
+        else if (c == L'<' || c == L'>') {
+            dst[o++] = L'\\'; dst[o++] = L'u'; dst[o++] = L'0'; dst[o++] = L'0';
+            dst[o++] = (c == L'<') ? L'3' : L'3';
+            dst[o++] = (c == L'<') ? L'c' : L'e';
+        }
+        else if (c >= 0x20) dst[o++] = c;
+    }
+    dst[o] = 0;
+}
+
+static void upd_push(const wchar_t *st, const wchar_t *a, const wchar_t *b) {
+    upd_copy(g_upd_st, 32, st);
+    upd_copy(g_upd_sa, 200, a ? a : L"");
+    upd_copy(g_upd_sb, 100, b ? b : L"");
+    g_upd_show_on = 1;
+    wchar_t ea[512], eb[512], js[1500];
+    js_esc_w(g_upd_sa, ea, 512);
+    js_esc_w(g_upd_sb, eb, 512);
+    swprintf(js, 1500, L"window.__upd && window.__upd('%ls','%ls','%ls')", g_upd_st, ea, eb);
+    webview_exec(js);
+}
+
+static void upd_push_stored(void) {
+    if (!g_upd_show_on) return;
+    wchar_t st[32], a[200], b[100];
+    upd_copy(st, 32, g_upd_st);
+    upd_copy(a, 200, g_upd_sa);
+    upd_copy(b, 100, g_upd_sb);
+    upd_push(st, a, b);
+}
+
+static int reg_get_sz(const wchar_t *name, wchar_t *out, DWORD capchars) {
+    HKEY k;
+    DWORD type = 0, sz = capchars * sizeof(wchar_t);
+    if (!capchars) return 0;
+    out[0] = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
+    int ok = RegQueryValueExW(k, name, NULL, &type, (BYTE *)out, &sz) == ERROR_SUCCESS && type == REG_SZ;
+    RegCloseKey(k);
+    if (ok) out[capchars - 1] = 0; else out[0] = 0;
+    return ok;
+}
+
+static void reg_set_sz(const wchar_t *name, const wchar_t *val) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS)
+        return;
+    if (val && val[0])
+        RegSetValueExW(k, name, 0, REG_SZ, (const BYTE *)val, (DWORD)((wcslen(val) + 1) * sizeof(wchar_t)));
+    else
+        RegDeleteValueW(k, name);
+    RegCloseKey(k);
+}
+
+static void upd_today(wchar_t *buf, size_t cap) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    swprintf(buf, cap, L"%04d-%02d-%02d", st.wYear, st.wMonth, st.wDay);
+}
+
+/* 版本号比较："5.2" vs "5.10" 按数字段比 */
+static int ver_cmp(const wchar_t *a, const wchar_t *b) {
+    while (*a || *b) {
+        long x = 0, y = 0;
+        while (*a == L' ') a++;
+        while (*b == L' ') b++;
+        while (*a >= L'0' && *a <= L'9') { x = x * 10 + (*a - L'0'); a++; }
+        while (*b >= L'0' && *b <= L'9') { y = y * 10 + (*b - L'0'); b++; }
+        if (x != y) return x < y ? -1 : 1;
+        if (*a == L'.') a++;
+        if (*b == L'.') b++;
+    }
+    return 0;
+}
+
+/* 极简 HTTP GET（WinHTTP，返回 body 文本；失败 -1） */
+static int http_get_text(const wchar_t *url, char *out, DWORD cap) {
+    int ret = -1;
+    HINTERNET hs = NULL, hc = NULL, hq = NULL;
+    URL_COMPONENTS uc;
+    wchar_t host[256], path[1024];
+    memset(&uc, 0, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = host; uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path; uc.dwUrlPathLength = 1024;
+    if (!WinHttpCrackUrl(url, 0, 0, &uc)) return -1;
+    hs = WinHttpOpen(L"ExcelCalcUpdate/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hs) return -1;
+    hc = WinHttpConnect(hs, host, uc.nPort, 0);
+    if (!hc) goto done;
+    {
+        DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+        hq = WinHttpOpenRequest(hc, L"GET", path, NULL, WINHTTP_NO_REFERER,
+                                WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+        if (!hq) goto done;
+        if (!WinHttpSendRequest(hq, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) goto done;
+        if (!WinHttpReceiveResponse(hq, NULL)) goto done;
+        DWORD status = 0, sl = sizeof(status);
+        if (!WinHttpQueryHeaders(hq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &sl, WINHTTP_NO_HEADER_INDEX))
+            goto done;
+        if (status != 200) goto done;
+        DWORD total = 0;
+        for (;;) {
+            if (total + 1 >= cap) break;
+            DWORD got = 0;
+            if (!WinHttpReadData(hq, out + total, cap - 1 - total, &got)) goto done;
+            if (got == 0) break;
+            total += got;
+        }
+        out[total] = 0;
+        ret = (int)total;
+    }
+done:
+    if (hq) WinHttpCloseHandle(hq);
+    if (hc) WinHttpCloseHandle(hc);
+    if (hs) WinHttpCloseHandle(hs);
+    return ret;
+}
+
+static int txt_field(const char *buf, const char *key, wchar_t *out, int cap) {
+    size_t kl = strlen(key);
+    const char *p = buf;
+    if (cap <= 0) return 0;
+    out[0] = 0;
+    if (strncmp(p, key, kl) != 0) {
+        char pat[48];
+        snprintf(pat, sizeof(pat), "\n%s", key);
+        p = strstr(buf, pat);
+        if (!p) return 0;
+        p += 1;
+    }
+    p += kl;
+    const char *e = strchr(p, '\n');
+    size_t len = e ? (size_t)(e - p) : strlen(p);
+    while (len && (p[len - 1] == '\r' || p[len - 1] == ' ' || p[len - 1] == '\t')) len--;
+    int nw = MultiByteToWideChar(CP_UTF8, 0, p, (int)len, out, cap - 1);
+    if (nw < 0) nw = 0;
+    out[nw] = 0;
+    return nw > 0;
+}
+
+static int upd_sha_valid(const wchar_t *s) {
+    if (wcslen(s) != 64) return 0;
+    for (const wchar_t *p = s; *p; p++) {
+        wchar_t c = *p;
+        if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F'))) return 0;
+    }
+    return 1;
+}
+
+static void to_hex(const unsigned char *in, DWORD n, wchar_t *out) {
+    static const wchar_t H[] = L"0123456789abcdef";
+    for (DWORD i = 0; i < n; i++) {
+        out[i * 2] = H[in[i] >> 4];
+        out[i * 2 + 1] = H[in[i] & 15];
+    }
+    out[n * 2] = 0;
+}
+
+static DWORD WINAPI upd_check_thread(LPVOID arg) {
+    int manual = (int)(INT_PTR)arg;
+    char buf[4096];
+    UpdInfo tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    wchar_t szw[32], skip[32], snooze[32], today[32];
+    int n = http_get_text(UPD_LATEST_URL, buf, sizeof(buf));
+    if (n <= 0) {
+        upd_copy(g_upd_err, 256, L"无法连接更新服务器，请检查网络");
+        if (g_app) PostMessageW(g_app, WM_APP_UPD, manual ? 11 : 10, 0);
+        return 0;
+    }
+    if (!txt_field(buf, "version=", tmp.ver, 32) || !txt_field(buf, "url=", tmp.url, 1024) ||
+        !txt_field(buf, "sha256=", tmp.sha, 80) || !txt_field(buf, "size=", szw, 32) ||
+        !upd_sha_valid(tmp.sha) || !tmp.url[0] || wcslen(tmp.ver) < 3) {
+        upd_copy(g_upd_err, 256, L"服务器返回的更新信息不完整");
+        if (g_app) PostMessageW(g_app, WM_APP_UPD, manual ? 11 : 10, 0);
+        return 0;
+    }
+    if (ver_cmp(tmp.ver, APP_VERSION) <= 0) {
+        if (g_app) PostMessageW(g_app, WM_APP_UPD, manual ? 21 : 20, 0);
+        return 0;
+    }
+    if (!manual) {
+        reg_get_sz(L"UpdSkip", skip, 32);
+        reg_get_sz(L"UpdSnooze", snooze, 32);
+        upd_today(today, 32);
+        if ((skip[0] && !wcscmp(skip, tmp.ver)) || (snooze[0] && !wcscmp(snooze, today))) {
+            if (g_app) PostMessageW(g_app, WM_APP_UPD, 22, 0);
+            return 0;
+        }
+    }
+    g_upd = tmp;
+    if (g_app) PostMessageW(g_app, WM_APP_UPD, 30, manual ? 1 : 0);
+    return 0;
+}
+
+static void upd_auto_check(void) {
+    if (g_upd_busy) return;
+    g_upd_busy = 1;
+    HANDLE t = CreateThread(NULL, 0, upd_check_thread, (LPVOID)0, 0, NULL);
+    if (t) CloseHandle(t);
+    else g_upd_busy = 0;
+}
+
+static void upd_manual_check(void) {
+    if (g_upd_busy) return;
+    g_upd_busy = 1;
+    g_upd_err[0] = 0;
+    upd_push(L"checking", L"", L"");
+    show_panel();
+    HANDLE t = CreateThread(NULL, 0, upd_check_thread, (LPVOID)1, 0, NULL);
+    if (t) CloseHandle(t);
+    else g_upd_busy = 0;
+}
+
+static void upd_start_install(void) {
+    extern DWORD WINAPI upd_dl_thread(LPVOID);
+    if (!g_upd_have || g_upd_busy) return;
+    g_upd_busy = 1;
+    g_upd_err[0] = 0;
+    upd_push(L"downloading", L"0", L"");
+    HANDLE t = CreateThread(NULL, 0, upd_dl_thread, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+    else {
+        g_upd_busy = 0;
+        upd_copy(g_upd_err, 256, L"无法启动下载线程");
+        upd_push(L"error", g_upd_err, L"install");
+    }
+}
+
+static void wappend(wchar_t *buf, size_t cap, const wchar_t *s) {
+    size_t n = wcslen(buf);
+    while (*s && n + 1 < cap) buf[n++] = *s++;
+    buf[n] = 0;
+}
+
+static void upd_ps_esc(const wchar_t *src, wchar_t *dst, size_t cap) {
+    size_t o = 0;
+    for (const wchar_t *p = src ? src : L""; *p && o + 3 < cap; p++) {
+        if (*p == L'\'') { dst[o++] = L'\''; dst[o++] = L'\''; }
+        else if (*p == L'\r' || *p == L'\n') dst[o++] = L' ';
+        else dst[o++] = *p;
+    }
+    dst[o] = 0;
+}
+
+/* 写 PowerShell 更新脚本（UTF-8 BOM）：等主进程退出 → 解压 zip → 覆盖程序文件（保留 unitconv.json）→ 重开 */
+static int upd_write_script(const wchar_t *zip, wchar_t *ps_path, size_t cap) {
+    wchar_t tmpd[MAX_PATH], dir[MAX_PATH * 2], target[MAX_PATH * 2], ez[700], tz[700], line[1700];
+    GetTempPathW(MAX_PATH, tmpd);
+    swprintf(dir, MAX_PATH * 2, L"%ls%ls", tmpd, UPD_TMP_NAME);
+    CreateDirectoryW(dir, NULL);
+    swprintf(ps_path, cap, L"%ls\\update.ps1", dir);
+    GetModuleFileNameW(NULL, target, MAX_PATH * 2);
+    wchar_t *sl = wcsrchr(target, L'\\');
+    if (sl) *sl = 0;
+    upd_ps_esc(zip, ez, 700);
+    upd_ps_esc(target, tz, 700);
+
+    size_t sc_cap = 16000;
+    wchar_t *sc = (wchar_t *)malloc(sc_cap * sizeof(wchar_t));
+    if (!sc) return 0;
+    sc[0] = 0;
+    wappend(sc, sc_cap, L"$ErrorActionPreference = 'SilentlyContinue'\r\n");
+    swprintf(line, 1700, L"try { Wait-Process -Id %lu -Timeout 45 -ErrorAction SilentlyContinue } catch {}\r\n",
+             GetCurrentProcessId());
+    wappend(sc, sc_cap, line);
+    wappend(sc, sc_cap, L"Start-Sleep -Milliseconds 600\r\n");
+    swprintf(line, 1700, L"$zip = '%ls'\r\n$target = '%ls'\r\n", ez, tz);
+    wappend(sc, sc_cap, line);
+    wappend(sc, sc_cap,
+        L"$stage = Join-Path $env:TEMP ('ExcelCalcStage_' + (Get-Date -Format 'HHmmss'))\r\n"
+        L"if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }\r\n"
+        L"Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force\r\n"
+        L"$files = @('ExcelCalc.exe','UnitConvEditor.exe','WebView2Loader.dll','unitconv-editor.html','\u5355\u4f4d\u8bcd\u5178\u89c4\u8303.md')\r\n"
+        L"$ok = $false\r\n"
+        L"for ($i = 0; $i -lt 40; $i++) {\r\n"
+        L"  $ok = $true\r\n"
+        L"  foreach ($f in $files) {\r\n"
+        L"    $src = Join-Path $stage $f\r\n"
+        L"    if (Test-Path -LiteralPath $src) {\r\n"
+        L"      try { Copy-Item -LiteralPath $src -Destination (Join-Path $target $f) -Force -ErrorAction Stop } catch { $ok = $false }\r\n"
+        L"    }\r\n"
+        L"  }\r\n"
+        L"  $appSrc = Join-Path $stage 'app'\r\n"
+        L"  $appDst = Join-Path $target 'app'\r\n"
+        L"  if (Test-Path -LiteralPath $appSrc) {\r\n"
+        L"    try {\r\n"
+        L"      if (Test-Path -LiteralPath (Join-Path $appSrc 'index.html')) {\r\n"
+        L"        if (Test-Path -LiteralPath $appDst) { Remove-Item -LiteralPath $appDst -Recurse -Force -ErrorAction Stop }\r\n"
+        L"        Copy-Item -LiteralPath $appSrc -Destination $appDst -Recurse -Force -ErrorAction Stop\r\n"
+        L"      }\r\n"
+        L"    } catch { $ok = $false }\r\n"
+        L"  }\r\n"
+        L"  if ($ok) { break }\r\n"
+        L"  Start-Sleep -Milliseconds 500\r\n"
+        L"}\r\n"
+        L"Start-Process -FilePath (Join-Path $target 'ExcelCalc.exe') -WorkingDirectory $target\r\n"
+        L"Start-Sleep -Seconds 2\r\n"
+        L"try { Remove-Item -LiteralPath $stage -Recurse -Force } catch {}\r\n"
+        L"try { Remove-Item -LiteralPath $zip -Force } catch {}\r\n"
+        L"try { Remove-Item -LiteralPath $PSCommandPath -Force } catch {}\r\n");
+    int wn = (int)wcslen(sc);
+    int n8 = WideCharToMultiByte(CP_UTF8, 0, sc, wn, NULL, 0, NULL, NULL);
+    char *u8 = (char *)malloc(n8 + 4);
+    if (!u8) { free(sc); return 0; }
+    WideCharToMultiByte(CP_UTF8, 0, sc, wn, u8, n8, NULL, NULL);
+    free(sc);
+    HANDLE h = CreateFileW(ps_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { free(u8); return 0; }
+    DWORD wr = 0;
+    BYTE bom[3] = { 0xEF, 0xBB, 0xBF };
+    int ok = WriteFile(h, bom, 3, &wr, NULL) && WriteFile(h, u8, (DWORD)n8, &wr, NULL) && wr == (DWORD)n8;
+    CloseHandle(h);
+    free(u8);
+    return ok;
+}
+
+DWORD WINAPI upd_dl_thread(LPVOID unused) {
+    (void)unused;
+    wchar_t errbuf[256] = L"";
+    wchar_t tmpd[MAX_PATH], dir[MAX_PATH * 2], zip[MAX_PATH * 2], ps1[MAX_PATH * 2];
+    wchar_t host[256], path[1024], hex[80];
+    URL_COMPONENTS uc;
+    HINTERNET hs = NULL, hc = NULL, hq = NULL;
+    HANDLE f = INVALID_HANDLE_VALUE;
+    BCRYPT_ALG_HANDLE hAlg = NULL;
+    BCRYPT_HASH_HANDLE hHash = NULL;
+    BYTE *buf = NULL;
+    DWORD clen = 0;
+    int ok = 0;
+
+    GetTempPathW(MAX_PATH, tmpd);
+    swprintf(dir, MAX_PATH * 2, L"%ls%ls", tmpd, UPD_TMP_NAME);
+    CreateDirectoryW(dir, NULL);
+    swprintf(zip, MAX_PATH * 2, L"%ls\\update.zip", dir);
+    DeleteFileW(zip);
+
+    memset(&uc, 0, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = host; uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path; uc.dwUrlPathLength = 1024;
+    if (!WinHttpCrackUrl(g_upd.url, 0, 0, &uc)) { upd_copy(errbuf, 256, L"更新地址无效"); goto out; }
+    hs = WinHttpOpen(L"ExcelCalcUpdate/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hs) { upd_copy(errbuf, 256, L"无法初始化网络"); goto out; }
+    hc = WinHttpConnect(hs, host, uc.nPort, 0);
+    if (!hc) { upd_copy(errbuf, 256, L"无法连接更新服务器"); goto out; }
+    {
+        DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+        hq = WinHttpOpenRequest(hc, L"GET", path, NULL, WINHTTP_NO_REFERER,
+                                WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    }
+    if (!hq || !WinHttpSendRequest(hq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(hq, NULL)) {
+        upd_copy(errbuf, 256, L"下载请求失败，请检查网络");
+        goto out;
+    }
+    {
+        DWORD status = 0, sl = sizeof(status);
+        if (!WinHttpQueryHeaders(hq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &sl, WINHTTP_NO_HEADER_INDEX) ||
+            status != 200) {
+            upd_copy(errbuf, 256, L"下载失败（服务器返回错误）");
+            goto out;
+        }
+        DWORD cl = 0, cll = sizeof(cl);
+        if (WinHttpQueryHeaders(hq, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                WINHTTP_HEADER_NAME_BY_INDEX, &cl, &cll, WINHTTP_NO_HEADER_INDEX)) clen = cl;
+    }
+    f = CreateFileW(zip, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) { upd_copy(errbuf, 256, L"无法写入临时文件"); goto out; }
+    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0 ||
+        BCryptCreateHash(hAlg, &hHash, NULL, 0, NULL, 0, 0) < 0) {
+        upd_copy(errbuf, 256, L"无法初始化校验算法");
+        goto out;
+    }
+    buf = (BYTE *)malloc(65536);
+    if (!buf) { upd_copy(errbuf, 256, L"内存不足"); goto out; }
+    {
+        unsigned long long total = 0;
+        int lastpct = -1;
+        for (;;) {
+            DWORD got = 0;
+            if (!WinHttpReadData(hq, buf, 65536, &got)) { upd_copy(errbuf, 256, L"下载中断，请重试"); goto out; }
+            if (got == 0) break;
+            DWORD wr = 0;
+            if (!WriteFile(f, buf, got, &wr, NULL) || wr != got) {
+                upd_copy(errbuf, 256, L"写入临时文件失败");
+                goto out;
+            }
+            BCryptHashData(hHash, buf, got, 0);
+            total += got;
+            if (total > 80ULL * 1024 * 1024) { upd_copy(errbuf, 256, L"更新包过大"); goto out; }
+            if (clen > 0) {
+                int pct = (int)(total * 100 / clen);
+                if (pct > 100) pct = 100;
+                if (pct != lastpct) {
+                    lastpct = pct;
+                    if (g_app) PostMessageW(g_app, WM_APP_UPD, 1, (LPARAM)pct);
+                }
+            }
+        }
+        CloseHandle(f); f = INVALID_HANDLE_VALUE;
+        UCHAR hash[32];
+        if (BCryptFinishHash(hHash, hash, 32, 0) < 0) { upd_copy(errbuf, 256, L"计算校验值失败"); goto out; }
+        to_hex(hash, 32, hex);
+        if (!g_upd.sha[0] || _wcsicmp(hex, g_upd.sha) != 0) {
+            upd_copy(errbuf, 256, L"下载文件校验失败（SHA-256 不匹配），请重试");
+            goto out;
+        }
+        if (clen > 0 && total != clen) { upd_copy(errbuf, 256, L"下载不完整，请重试"); goto out; }
+        ok = 1;
+    }
+
+out:
+    if (buf) free(buf);
+    if (hHash) BCryptDestroyHash(hHash);
+    if (hAlg) BCryptCloseAlgorithmProvider(hAlg, 0);
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    if (hq) WinHttpCloseHandle(hq);
+    if (hc) WinHttpCloseHandle(hc);
+    if (hs) WinHttpCloseHandle(hs);
+    if (!ok) {
+        DeleteFileW(zip);
+        upd_copy(g_upd_err, 256, errbuf[0] ? errbuf : L"更新失败");
+        if (g_app) PostMessageW(g_app, WM_APP_UPD, 3, 0);
+        return 0;
+    }
+    if (!upd_write_script(zip, ps1, MAX_PATH * 2)) {
+        upd_copy(g_upd_err, 256, L"无法写入更新脚本");
+        if (g_app) PostMessageW(g_app, WM_APP_UPD, 3, 0);
+        return 0;
+    }
+    {
+        wchar_t root[MAX_PATH], psexe[MAX_PATH * 2], cmd[MAX_PATH * 4];
+        STARTUPINFOW si;
+        PROCESS_INFORMATION pi;
+        if (!GetEnvironmentVariableW(L"SystemRoot", root, MAX_PATH)) wcscpy(root, L"C:\\Windows");
+        swprintf(psexe, MAX_PATH * 2, L"%ls\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", root);
+        swprintf(cmd, MAX_PATH * 4,
+                 L"\"%ls\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%ls\"",
+                 psexe, ps1);
+        memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
+        memset(&pi, 0, sizeof(pi));
+        if (!CreateProcessW(psexe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+            upd_copy(g_upd_err, 256, L"无法启动更新脚本");
+            if (g_app) PostMessageW(g_app, WM_APP_UPD, 3, 0);
+            return 0;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    upd_push(L"extracting", L"", L"");
+    Sleep(400);
+    if (g_app) PostMessageW(g_app, WM_APP_UPD, 2, 0);
+    return 0;
+}
+
 static void handle_web_message(const wchar_t *msg) {
     if (!msg) return;
     if (!wcscmp(msg, L"uc-get-dict")) {
@@ -1059,6 +1561,34 @@ static void handle_web_message(const wchar_t *msg) {
     }
     if (!wcscmp(msg, L"open-xlsx")) {
         if (g_app) PostMessageW(g_app, WM_APP_OPEN, 0, 0);
+        return;
+    }
+    if (!wcscmp(msg, L"upd-get")) {
+        upd_push_stored();
+        return;
+    }
+    if (!wcscmp(msg, L"upd-check")) {
+        upd_manual_check();
+        return;
+    }
+    if (!wcscmp(msg, L"upd-install")) {
+        upd_start_install();
+        return;
+    }
+    if (!wcscmp(msg, L"upd-dismiss")) {
+        g_upd_show_on = 0;
+        return;
+    }
+    if (wcsncmp(msg, L"upd-skip|", 9) == 0) {
+        reg_set_sz(L"UpdSkip", msg + 9);
+        g_upd_show_on = 0;
+        return;
+    }
+    if (wcsncmp(msg, L"upd-snooze|", 11) == 0) {
+        wchar_t td[32];
+        upd_today(td, 32);
+        reg_set_sz(L"UpdSnooze", td);
+        g_upd_show_on = 0;
         return;
     }
     if (wcsncmp(msg, L"save-xlsx|", 10) == 0) {
@@ -2276,8 +2806,54 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
     case WM_TRAY:
-        if (LOWORD(lp) == WM_LBUTTONUP) toggle_panel();
+        if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == NIN_BALLOONUSERCLICK) toggle_panel();
         else if (LOWORD(lp) == WM_RBUTTONUP) show_menu();
+        return 0;
+    case WM_APP_UPD:
+        switch (wp) {
+        case 1: { /* 下载进度 */
+            wchar_t pct[24];
+            swprintf(pct, 24, L"%d", (int)lp);
+            upd_push(L"downloading", pct, L"");
+            break;
+        }
+        case 2: PostMessageW(hwnd, WM_CLOSE, 0, 0); break; /* 脚本已启动，主程序退出让位 */
+        case 3: /* 下载/校验失败 */
+            g_upd_busy = 0;
+            upd_push(L"error", g_upd_err, L"install");
+            break;
+        case 10: g_upd_busy = 0; break; /* 自动检查失败：静默 */
+        case 11: /* 手动检查失败 */
+            g_upd_busy = 0;
+            upd_push(L"error", g_upd_err, L"check");
+            break;
+        case 20: g_upd_busy = 0; break; /* 自动检查：已是最新 */
+        case 21: g_upd_busy = 0; upd_push(L"latest", APP_VERSION, L""); break;
+        case 22: g_upd_busy = 0; break; /* 已跳过/今日不再提醒 */
+        case 30: { /* 发现新版本 */
+            int manual = (int)lp;
+            g_upd_busy = 0;
+            g_upd_have = 1;
+            upd_push(L"available", APP_VERSION, g_upd.ver);
+            if (manual) {
+                show_panel();
+            } else {
+                NOTIFYICONDATAW ni;
+                memset(&ni, 0, sizeof(ni));
+                ni.cbSize = sizeof(ni);
+                ni.hWnd = g_app;
+                ni.uID = 1;
+                ni.uFlags = NIF_INFO;
+                ni.dwInfoFlags = NIIF_INFO;
+                wcscpy(ni.szInfoTitle, L"Excel \u8ba1\u7b97\u5668\u6709\u66f4\u65b0");
+                swprintf(ni.szInfo, 256, L"\u53d1\u73b0\u65b0\u7248\u672c v%ls\uff0c\u70b9\u51fb\u6258\u76d8\u56fe\u6807\u67e5\u770b", g_upd.ver);
+                ni.uVersion = NOTIFYICON_VERSION_4;
+                Shell_NotifyIconW(NIM_MODIFY, &ni);
+                if (g_panel_visible) upd_push_stored();
+            }
+            break;
+        }
+        }
         return 0;
     case WM_APP_SAVE:
         do_save_pending();
@@ -2461,7 +3037,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.1");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.2");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -2509,6 +3085,7 @@ static void show_menu(void) {
     AppendMenuW(m, MF_POPUP, (UINT_PTR)sm, L"\u8bbe\u7f6e");
 
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, IDM_CHECK_UPD, L"\u68c0\u67e5\u66f4\u65b0");
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"\u9000\u51fa");
     POINT pt;
     GetCursorPos(&pt);
@@ -2557,6 +3134,7 @@ static void show_menu(void) {
         bar_apply_view();
         break;
     }
+    case IDM_CHECK_UPD: upd_manual_check(); break;
     case IDM_EXIT: PostMessageW(owner, WM_CLOSE, 0, 0); break;
     }
 }
@@ -2660,6 +3238,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
 
     bar_open();
     tray_add();
+    upd_auto_check();
     SetTimer(g_app, TIMER_TICK, 300, NULL);
 
     MSG msg;
