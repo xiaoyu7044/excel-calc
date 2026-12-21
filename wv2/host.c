@@ -115,6 +115,7 @@ static POINT g_drag_off;            /* 光标相对底栏左上角的偏移 */
 static POINT g_drag_start;
 static wchar_t g_mon_device[64] = L""; /* 目标屏幕设备名（空 = 主屏） */
 static HMONITOR g_target_mon = NULL;
+static int g_bar_side = 0;          /* 底栏固定落位侧：0=未定（首次自动选） 1=左侧空区 2=通知区左侧；选定后不再自动换边（持久化 BarSide） */
 static int g_overlay_applied = 0;   /* 覆盖层是否已首次就位（首次立即应用，之后新位置需稳定 1 秒） */
 static RECT g_ov_cand;              /* 待稳定确认的候选位置 */
 static DWORD g_ov_cand_tick = 0;
@@ -1172,6 +1173,23 @@ static void cfg_load_pin(void) {
     if (reg_read_dword(CFG_KEY, L"Pinned", &v)) g_pinned = v ? 1 : 0;
 }
 
+/* 底栏固定落位侧：首次自动选一次（左侧放得下就放左侧，否则右侧通知区旁），之后不再自动换边 */
+static void cfg_save_side(int side) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS)
+        return;
+    DWORD v = (DWORD)side;
+    RegSetValueExW(k, L"BarSide", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+    RegDeleteValueW(k, L"BarX"); /* 旧版落点记忆，已弃用 */
+    RegCloseKey(k);
+}
+
+static void cfg_load_side(void) {
+    DWORD v = 0;
+    g_bar_side = 0;
+    if (reg_read_dword(CFG_KEY, L"BarSide", &v) && (v == 1 || v == 2)) g_bar_side = (int)v;
+}
+
 static void refresh_target_monitor(void) {
     HMONITOR m = monitor_by_device(g_mon_device);
     if (!m) {
@@ -1367,26 +1385,11 @@ static int taskbar_is_xaml(HWND tb) {
 /* 覆盖层落位方案 */
 typedef struct { int side, x, w, top, bottom; } BarPlace;
 
-/* 任务栏按钮区（MSTaskListWClass）的右缘；找不到返回 0 */
-static int tasklist_right_edge(HWND tb, const RECT *tr, int *out) {
-    HWND ml = FindWindowExW(tb, NULL, L"MSTaskListWClass", NULL);
-    if (!ml) {
-        HWND rb = FindWindowExW(tb, NULL, L"ReBarWindow32", NULL);
-        if (rb) ml = FindWindowExW(rb, NULL, L"MSTaskListWClass", NULL);
-    }
-    RECT mr;
-    if (ml && GetWindowRect(ml, &mr) && mr.right > mr.left &&
-        mr.right < tr->right - DP(60) && mr.left >= tr->left) {
-        *out = mr.right;
-        return 1;
-    }
-    return 0;
-}
-
 /* 计算覆盖层落位：
- * 优先左侧固定空区（任务栏左端 190px 之后，给天气/组件留位），左缘锚定不贴「开始」按钮，
- * 开/关应用导致居中图标组移动都不会拖着条走；左侧真放不下才退到通知区左侧（右缘贴托盘）。
- * 两侧都不自动“记仇”换边：空间恢复后回到左侧。宽度固定两档（380 / 260）。 */
+ * 落位侧只在首次（或拖到另一块屏）自动选一次：左侧空区放得下就左侧，否则通知区左侧；
+ * 之后固定在该侧，不因开/关应用导致图标组变化而自动换边（换边=“乱跑”的主要来源）。
+ * 位置用固定锚点：左侧=任务栏左端 190px 处（给天气/组件留位，不贴开始按钮），
+ * 右侧=右缘贴通知区左侧。宽度固定两档（380 / 260）。 */
 static int bar_place_calc(HWND tb, BarPlace *p) {
     RECT tr;
     if (!GetWindowRect(tb, &tr)) return 0;
@@ -1405,29 +1408,24 @@ static int bar_place_calc(HWND tb, BarPlace *p) {
     int left_l = tr.left + DP(190);
     int fits_left = have_start && (start_lim - left_l) >= minw;
 
-    /* 右侧空闲段左界：避开图标组（MSTaskList 或居中对称推算）到通知区左侧 */
-    int right_l = tr.left + DP(8);
-    int gr = 0;
-    if (tasklist_right_edge(tb, &tr, &gr)) {
-        right_l = gr + DP(12);
-    } else if (have_start && sr.left > tr.left + tw / 4) {
-        int est = 2 * (tr.left + tw / 2) - sr.left + DP(12);
-        if (est > right_l) right_l = est;
-    }
+    /* 右侧范围 [右界, TrayNotifyWnd.left-6] */
     int right_r = tr.right - DP(6);
     RECT nr;
     HWND tray = FindWindowExW(tb, NULL, L"TrayNotifyWnd", NULL);
     if (tray && GetWindowRect(tray, &nr)) right_r = nr.left - DP(6);
-    int fits_right = (right_r - right_l) >= minw;
 
-    int side;
-    if (fits_left) side = 1;
-    else if (fits_right) side = 2;
-    else if (have_start && (start_lim - left_l) >= (right_r - right_l)) side = 1;
-    else side = 2;
+    /* 锁定侧：首次自动选一次后不再自动换边 */
+    int side = g_bar_side;
+    if (side == 1 && !fits_left) side = 0; /* 旧版本记录的左侧已放不下 → 重选一次 */
+    if (side != 1 && side != 2) {
+        side = fits_left ? 1 : 2;
+        g_bar_side = side;
+        cfg_save_side(side);
+    }
 
-    int lim_l = side == 1 ? left_l : right_l;
-    int lim_r = side == 1 ? start_lim : right_r;
+    int lim_l, lim_r;
+    if (side == 1) { lim_l = left_l; lim_r = start_lim ? start_lim : left_l + minw; }
+    else { lim_l = tr.left + DP(8); lim_r = right_r; }
     int avail = lim_r - lim_l;
     int w = avail >= barw ? barw : minw;
     int x = side == 1 ? lim_l : lim_r - w;
@@ -1660,7 +1658,13 @@ static void bar_drop(int moved) {
     }
     LONG_PTR ex = GetWindowLongPtrW(g_bar, GWL_EXSTYLE);
     SetWindowLongPtrW(g_bar, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+    HMONITOR old_mon = g_target_mon;
     refresh_target_monitor(); /* 同时切到目标屏的 DPI */
+    if (g_target_mon != old_mon) {
+        /* 拖到另一块屏：按新屏布局重新自动选一次落位侧 */
+        g_bar_side = 0;
+        cfg_save_side(0);
+    }
     bar_attach();
     if (g_panel_visible) panel_place();
 }
@@ -2238,7 +2242,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.11");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.12");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -2320,6 +2324,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     init_paths();
     cfg_load_monitor();
     cfg_load_pin();
+    cfg_load_side();
 
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 1;
 
