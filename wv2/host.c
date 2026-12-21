@@ -34,6 +34,7 @@
 
 /* ---------------- 常量 ---------------- */
 #define BAR_H 34
+#define BAR_H2 42  /* 双行模式：AppBar 兜底/初始窗口逻辑高度（覆盖任务栏时仍贴任务栏条带） */
 #define POP_W 460
 #define POP_H 560
 #define IDLE_RELEASE_MS (5 * 60 * 1000)
@@ -42,6 +43,16 @@
 #define IDM_TOGGLE 3001
 #define IDM_AUTOSTART 3003
 #define IDM_EXIT 3004
+/* 设置子菜单：显示行数 / 字号 / 底栏位置 */
+#define IDM_ROWS_1 3101
+#define IDM_ROWS_2 3102
+#define IDM_FONT_AUTO 3110
+#define IDM_FONT_11 3111
+#define IDM_FONT_13 3112
+#define IDM_FONT_15 3113
+#define IDM_POS_AUTO 3120
+#define IDM_POS_LEFT 3121
+#define IDM_POS_RIGHT 3122
 
 #define WM_TRAY (WM_APP + 1)
 #define WM_APPBAR (WM_APP + 2)
@@ -73,12 +84,17 @@ static HBRUSH g_br_bar, g_br_edit;
 #define EDIT_H 22      /* 原生 EDIT 控件高度 */
 #define RES_W 100
 #define COPY_W 48
-#define BAR_W 380      /* 嵌入/覆盖任务栏时的逻辑宽度 */
-#define MIN_BAR_W 260  /* 再窄就让位改走 AppBar，避免各区块叠在一起 */
+#define BAR_W 380      /* 单行：嵌入/覆盖任务栏时的逻辑宽度 */
+#define BAR_W2 300     /* 双行：上下两行更紧凑，宽度更窄 */
+#define MIN_BAR_W 260  /* 单行：再窄就让位改走 AppBar，避免各区块叠在一起 */
+#define MIN_BAR_W2 180 /* 双行：输入框独占一行，可以更窄 */
 #define EDIT_MIN_W 60  /* 输入框最小宽（极限情况） */
 #define EDIT_KEEP_W 150 /* 变窄时先压结果区，保住输入框至少这么宽 */
 #define RES_MIN_W 56   /* 结果区最小宽 */
-#define UI_FONT_PX 15  /* 底栏文字/输入框字号（96dpi） */
+#define UI_FONT_PX 15  /* 底栏单行默认字号（96dpi） */
+#define UI_FONT_PX2 12 /* 底栏双行默认字号：上行输入、下行结果，字更小 */
+#define FONT_PX_MIN 9
+#define FONT_PX_MAX 20
 #define CFG_KEY L"Software\\ExcelCalc"
 
 /* ---------------- 全局 ---------------- */
@@ -108,14 +124,18 @@ static wchar_t g_pend_name[128] = L"";
 static int g_timer_div = 0;
 static int g_sync_dirty = 0;   /* 底栏输入有未推给表格的内容 */
 static int g_sync_timer_on = 0;
-static HFONT g_font_ui = NULL;      /* 底栏统一字体（随 DPI 重建） */
+static HFONT g_font_ui = NULL;      /* 底栏统一字体（随 DPI/行数/字号重建） */
+static int g_font_eff_px = 0;       /* g_font_ui 实际生效的字号（逻辑 px，受行高收敛后） */
 static int g_drag_pending = 0;      /* 按住底栏（非输入框处），尚未移动 */
 static int g_drag_active = 0;       /* 正在拖动底栏 */
 static POINT g_drag_off;            /* 光标相对底栏左上角的偏移 */
 static POINT g_drag_start;
 static wchar_t g_mon_device[64] = L""; /* 目标屏幕设备名（空 = 主屏） */
 static HMONITOR g_target_mon = NULL;
-static int g_bar_side = 0;          /* 底栏固定落位侧：0=未定（首次自动选） 1=左侧空区 2=通知区左侧；选定后不再自动换边（持久化 BarSide） */
+static int g_bar_side = 0;          /* 底栏落位侧：0=自动（首次选一次后写入） 1=左侧空区 2=通知区左侧 */
+static int g_side_lock = 0;         /* 1=用户在设置里明确指定了左右侧（放不下也留在该侧）；0=自动 */
+static int g_rows = 2;              /* 底栏显示行数：1=单行（输入+结果同行） 2=双行（上行输入、下行结果） */
+static int g_font_px = 0;           /* 底栏字号（96dpi 逻辑 px）：0=自动（单行 15 / 双行 12） */
 static int g_overlay_applied = 0;   /* 覆盖层是否已首次就位（首次立即应用，之后新位置需稳定 1 秒） */
 static RECT g_ov_cand;              /* 待稳定确认的候选位置 */
 static DWORD g_ov_cand_tick = 0;
@@ -153,6 +173,29 @@ static HWND taskbar_for_monitor(HMONITOR mon);
 void tray_add(void);
 
 static int DP(int v) { return MulDiv(v, g_dpi, 96); }
+
+/* 底栏当前形态（显示行数 / 字号 / 宽度）——布局、绘制、落位共用 */
+static int bar_rows(void) { return g_rows == 1 ? 1 : 2; }
+static int bar_font_px(void) {
+    int px = g_font_px > 0 ? g_font_px : (bar_rows() == 2 ? UI_FONT_PX2 : UI_FONT_PX);
+    if (px < FONT_PX_MIN) px = FONT_PX_MIN;
+    if (px > FONT_PX_MAX) px = FONT_PX_MAX;
+    return px;
+}
+static int bar_w_base(void) { return bar_rows() == 2 ? BAR_W2 : BAR_W; }
+static int bar_min_w(void) { return bar_rows() == 2 ? MIN_BAR_W2 : MIN_BAR_W; }
+static int bar_h_base(void) { return bar_rows() == 2 ? BAR_H2 : BAR_H; }
+
+/* 双行要在一个任务栏条带里塞进输入行+结果行：字号超过可用高度时按行高收敛 */
+static int bar_fit_font_px(int h) {
+    int px = bar_font_px();
+    if (bar_rows() != 2 || h <= 0) return px;
+    int total = (h - 2 * DP(2)) - 4 - DP(1); /* 圆角框内可用高度（物理 px） */
+    while (px > FONT_PX_MIN &&
+           (DP(px + 8) + DP((px * 12 + 9) / 10) + DP(1)) > total)
+        px--;
+    return px;
+}
 
 /* ==================== 主题 ==================== */
 static int reg_read_dword(const wchar_t *sub, const wchar_t *name, DWORD *out) {
@@ -1097,8 +1140,16 @@ static void copy_to_clipboard(HWND h, const wchar_t *s) {
 typedef HRESULT (WINAPI *GetDpiForMonitorFn)(HMONITOR, int, UINT *, UINT *);
 
 static void ui_fonts_update(void) {
+    int h = 0;
+    if (g_bar) {
+        RECT rc;
+        GetClientRect(g_bar, &rc);
+        h = rc.bottom;
+    }
+    int px = bar_fit_font_px(h);
+    g_font_eff_px = px;
     if (g_font_ui) { DeleteObject(g_font_ui); g_font_ui = NULL; }
-    g_font_ui = CreateFontW(-DP(UI_FONT_PX), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+    g_font_ui = CreateFontW(-DP(px), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                             0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei");
     if (g_edit) SendMessageW(g_edit, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
     if (g_bar) InvalidateRect(g_bar, NULL, FALSE);
@@ -1190,6 +1241,43 @@ static void cfg_load_side(void) {
     if (reg_read_dword(CFG_KEY, L"BarSide", &v) && (v == 1 || v == 2)) g_bar_side = (int)v;
 }
 
+static void cfg_save_dword(const wchar_t *name, DWORD v) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS)
+        return;
+    RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+    RegCloseKey(k);
+}
+
+/* 显示行数（1/2，默认 2）、字号（0=自动，其余为逻辑 px）、位置是否用户指定 */
+static void cfg_save_rows(int rows) { cfg_save_dword(L"Rows", (DWORD)(rows == 1 ? 1 : 2)); }
+static void cfg_save_font_px(int px) { cfg_save_dword(L"FontPx", (DWORD)(px > 0 ? px : 0)); }
+static void cfg_save_side_lock(int lock) { cfg_save_dword(L"SideLock", (DWORD)(lock ? 1 : 0)); }
+
+static void cfg_load_view(void) {
+    DWORD v = 0;
+    g_rows = 2;
+    if (reg_read_dword(CFG_KEY, L"Rows", &v)) g_rows = (v == 1) ? 1 : 2;
+    g_font_px = 0;
+    if (reg_read_dword(CFG_KEY, L"FontPx", &v) && v) {
+        if (v < FONT_PX_MIN) v = FONT_PX_MIN;
+        if (v > FONT_PX_MAX) v = FONT_PX_MAX;
+        g_font_px = (int)v;
+    }
+    g_side_lock = 0;
+    if (reg_read_dword(CFG_KEY, L"SideLock", &v)) g_side_lock = v ? 1 : 0;
+    if (g_side_lock && g_bar_side != 1 && g_bar_side != 2) g_side_lock = 0;
+
+    /* v4.13 首次运行：默认双行后条更窄，重新自动评估一次落位侧（之后仍锁定不改） */
+    if (!reg_read_dword(CFG_KEY, L"Migrated413", &v)) {
+        g_bar_side = 0;
+        g_side_lock = 0;
+        cfg_save_side(0);
+        cfg_save_side_lock(0);
+        cfg_save_dword(L"Migrated413", 1);
+    }
+}
+
 static void refresh_target_monitor(void) {
     HMONITOR m = monitor_by_device(g_mon_device);
     if (!m) {
@@ -1230,29 +1318,65 @@ static HWND taskbar_for_monitor(HMONITOR mon) {
 /* 输入框/结果/复制按钮的几何：绘制、布局、点击、悬停共用一份。
  * 无结果时结果区收起、无结果时复制按钮不占位，输入框自动加宽。 */
 typedef struct {
+    int rows;                 /* 1=单行（输入+结果同行） 2=双行（上行输入、下行结果） */
     int fl, fr, ft, fb;       /* 输入框（圆角细描边）外框 */
-    int edit_x, edit_w;
-    int res_x, res_w;
-    int copy_x, copy_w;
+    int edit_x, edit_y, edit_w, edit_h;
+    int res_x, res_y, res_w, res_h;
+    int copy_x, copy_y, copy_w, copy_h;
     int has_res, has_copy;
 } BarGeom;
 
 static void bar_geom(int w, int h, BarGeom *g) {
     memset(g, 0, sizeof(*g));
+    g->rows = bar_rows();
     g->has_res = g_result_text[0] != 0;
     g->has_copy = g_last_result[0] != 0;
     int pad = DP(6);
-    g->ft = (h - DP(FIELD_H)) / 2;
-    if (g->ft < 0) g->ft = 0;
-    g->fb = g->ft + DP(FIELD_H);
-    g->fl = pad;
     g->copy_w = DP(COPY_W);
+    g->fl = pad;
     g->fr = w - pad - (g->has_copy ? g->copy_w + DP(3) : 0);
     g->copy_x = g->fr + DP(3);
 
     int inner_l = g->fl + DP(8), inner_r = g->fr - DP(8);
     int avail = inner_r - inner_l;
     if (avail < DP(EDIT_MIN_W)) avail = DP(EDIT_MIN_W);
+
+    if (g->rows == 2) {
+        /* 双行：整个圆角框贴满条带（上下各留 2px），上行原生 EDIT、下行自绘结果 */
+        int pv = DP(2);
+        g->ft = pv;
+        g->fb = h - pv;
+        if (g->fb - g->ft < DP(14)) { g->ft = 0; g->fb = h; }
+        g->copy_y = g->ft;
+        g->copy_h = g->fb - g->ft;
+
+        int top = g->ft + 2;
+        int bot = g->fb - 2;
+        if (bot - top < 10) { top = g->ft; bot = g->fb; }
+        int total = bot - top;
+        int gap = DP(1);
+        int px = bar_fit_font_px(h);
+        int ih = DP(px + 8);
+        if (ih > total - gap - 6) ih = (total - gap) * 58 / 100;
+        if (ih < 8) ih = 8;
+        g->edit_x = inner_l;
+        g->edit_w = avail;
+        g->edit_y = top;
+        g->edit_h = ih;
+        g->res_x = inner_l;
+        g->res_w = avail;
+        g->res_y = top + ih + gap;
+        g->res_h = bot - g->res_y;
+        if (g->res_h < 6) g->res_h = 6;
+        return;
+    }
+
+    g->ft = (h - DP(FIELD_H)) / 2;
+    if (g->ft < 0) g->ft = 0;
+    g->fb = g->ft + DP(FIELD_H);
+    g->copy_y = g->ft;
+    g->copy_h = g->fb - g->ft;
+
     if (g->has_res) {
         int rw = DP(RES_W);
         int ew = avail - rw - DP(6);
@@ -1274,11 +1398,16 @@ static void bar_geom(int w, int h, BarGeom *g) {
         g->edit_x = inner_l;
         g->edit_w = avail;
     }
+    g->edit_y = g->ft + (DP(FIELD_H) - DP(EDIT_H)) / 2;
+    g->edit_h = DP(EDIT_H);
+    g->res_y = g->ft;
+    g->res_h = g->fb - g->ft;
 }
 
 /* 悬停命中：2=复制按钮；其余（输入框以外露出的底栏区域）都是可拖动区 */
 static int bar_hit_button(const BarGeom *g, int x, int y) {
-    if (g->has_copy && x >= g->copy_x && x < g->copy_x + g->copy_w && y >= g->ft && y < g->fb) return 2;
+    if (g->has_copy && x >= g->copy_x && x < g->copy_x + g->copy_w &&
+        y >= g->copy_y && y < g->copy_y + g->copy_h) return 2;
     return 4;
 }
 
@@ -1286,9 +1415,10 @@ static void bar_layout(void) {
     if (!g_bar || !g_edit) return;
     RECT rc;
     GetClientRect(g_bar, &rc);
+    if (bar_fit_font_px(rc.bottom) != g_font_eff_px) ui_fonts_update(); /* 双行条带高度变化时字号收敛 */
     BarGeom g;
     bar_geom(rc.right, rc.bottom, &g);
-    MoveWindow(g_edit, g.edit_x, g.ft + (DP(FIELD_H) - DP(EDIT_H)) / 2, g.edit_w, DP(EDIT_H), TRUE);
+    MoveWindow(g_edit, g.edit_x, g.edit_y, g.edit_w, g.edit_h, TRUE);
     /* 子窗口一移动，父窗口空出来的区域不会自动重绘，必须整条作废重画，否则留下旧位置残影 */
     InvalidateRect(g_bar, NULL, TRUE);
 }
@@ -1323,10 +1453,10 @@ static void appbar_dock(HWND hwnd) {
     abd.rc.left = mi.rcMonitor.left;
     abd.rc.right = mi.rcMonitor.right;
     abd.rc.bottom = mi.rcMonitor.bottom;
-    abd.rc.top = abd.rc.bottom - DP(BAR_H);
+    abd.rc.top = abd.rc.bottom - DP(bar_h_base());
 
     SHAppBarMessage(ABM_QUERYPOS, &abd);
-    abd.rc.top = abd.rc.bottom - DP(BAR_H); /* 固定高度，贴在被任务栏让出的底边上方 */
+    abd.rc.top = abd.rc.bottom - DP(bar_h_base()); /* 固定高度，贴在被任务栏让出的底边上方 */
     SHAppBarMessage(ABM_SETPOS, &abd);
 
     MoveWindow(hwnd, abd.rc.left, abd.rc.top,
@@ -1354,9 +1484,9 @@ static int taskbar_try_embed(HWND hwnd, HWND tb) {
             right_limit = p.x - DP(6);
         }
     }
-    int w = DP(BAR_W);
+    int w = DP(bar_w_base());
     if (right_limit - DP(4) < w) w = right_limit - DP(4);
-    if (w < DP(MIN_BAR_W)) return 0; /* 横向放不下，交给 AppBar 整条铺开 */
+    if (w < DP(bar_min_w())) return 0; /* 横向放不下，交给 AppBar 整条铺开 */
 
     LONG_PTR st = GetWindowLongPtrW(hwnd, GWL_STYLE);
     st = (st & ~WS_POPUP) | WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
@@ -1395,7 +1525,7 @@ static int bar_place_calc(HWND tb, BarPlace *p) {
     if (!GetWindowRect(tb, &tr)) return 0;
     int tw = tr.right - tr.left, th = tr.bottom - tr.top;
     if (tw <= th) return 0; /* 竖向任务栏不覆盖 */
-    int barw = DP(BAR_W), minw = DP(MIN_BAR_W);
+    int barw = DP(bar_w_base()), minw = DP(bar_min_w());
 
     /* 左侧范围 [tr.left+190, Start.left-12] */
     RECT sr;
@@ -1414,27 +1544,44 @@ static int bar_place_calc(HWND tb, BarPlace *p) {
     HWND tray = FindWindowExW(tb, NULL, L"TrayNotifyWnd", NULL);
     if (tray && GetWindowRect(tray, &nr)) right_r = nr.left - DP(6);
 
-    /* 锁定侧：首次自动选一次后不再自动换边 */
+    /* 落位侧：设置里明确指定就留在该侧（Left/Right）；自动模式则首次选一次后写入，
+     * 且自动模式下若原选左侧已放不下则纠回右侧，不来回跳 */
     int side = g_bar_side;
-    if (side == 1 && !fits_left) side = 0; /* 旧版本记录的左侧已放不下 → 重选一次 */
     if (side != 1 && side != 2) {
         side = fits_left ? 1 : 2;
         g_bar_side = side;
         cfg_save_side(side);
+    } else if (side == 1 && !fits_left && !g_side_lock) {
+        side = 2;
+        g_bar_side = 2;
+        cfg_save_side(2);
     }
 
     int lim_l, lim_r;
-    if (side == 1) { lim_l = left_l; lim_r = start_lim ? start_lim : left_l + minw; }
+    if (side == 1) { lim_l = left_l; lim_r = start_lim ? start_lim : left_l + barw; }
     else { lim_l = tr.left + DP(8); lim_r = right_r; }
     int avail = lim_r - lim_l;
-    int w = avail >= barw ? barw : minw;
-    int x = side == 1 ? lim_l : lim_r - w;
+    int w, x;
+    if (side == 1) {
+        if (avail >= barw) { w = barw; x = lim_l; }
+        else if (g_side_lock) {
+            /* 明确选了左侧：尽量收窄放下，实在放不下就贴着开始按钮（盖住部分图标），不偷偷换边 */
+            w = avail >= minw ? avail : minw;
+            x = lim_r - w;
+            if (x < tr.left + DP(4)) x = tr.left + DP(4);
+        } else { w = barw; x = lim_l; }
+    } else {
+        w = avail >= barw ? barw : minw;
+        x = lim_r - w;
+        if (x < tr.left + DP(4)) x = tr.left + DP(4);
+    }
+    int inset = bar_rows() == 2 ? DP(1) : DP(3); /* 双行只留 1px 边，给两行腾出高度 */
 
     p->side = side;
     p->x = x;
     p->w = w;
-    p->top = tr.top + DP(3);
-    p->bottom = tr.bottom - DP(3);
+    p->top = tr.top + inset;
+    p->bottom = tr.bottom - inset;
     return 1;
 }
 
@@ -1664,6 +1811,8 @@ static void bar_drop(int moved) {
         /* 拖到另一块屏：按新屏布局重新自动选一次落位侧 */
         g_bar_side = 0;
         cfg_save_side(0);
+        g_side_lock = 0;
+        cfg_save_side_lock(0);
     }
     bar_attach();
     if (g_panel_visible) panel_place();
@@ -1691,7 +1840,7 @@ static void bar_close(void) {
 static void bar_open(void) {
     if (g_bar) return;
     g_bar = CreateWindowExW(WS_EX_TOOLWINDOW, L"ExcelCalcBar", L"Excel \u8ba1\u7b97\u5668",
-                            WS_POPUP | WS_CLIPCHILDREN, 0, 0, DP(BAR_W), DP(BAR_H), NULL, NULL, g_hinst, NULL);
+                            WS_POPUP | WS_CLIPCHILDREN, 0, 0, DP(bar_w_base()), DP(bar_h_base()), NULL, NULL, g_hinst, NULL);
     if (!g_bar) return;
     bar_attach();
     ShowWindow(g_bar, SW_SHOWNOACTIVATE);
@@ -1825,24 +1974,25 @@ static void bar_paint(HDC dc, int w, int h) {
 
     /* 复制按钮悬停底色 */
     if (g_hover == 2 && g.has_copy) {
-        RECT hr = { g.copy_x, g.ft, g.copy_x + g.copy_w, g.fb };
+        RECT hr = { g.copy_x, g.copy_y, g.copy_x + g.copy_w, g.copy_y + g.copy_h };
         fill_round(dc, &hr, g_theme.hover, DP(8), 0, 0);
     }
 
     HGDIOBJ old = SelectObject(dc, g_font_ui ? g_font_ui : GetStockObject(DEFAULT_GUI_FONT));
 
-    /* 结果文字（输入框内右侧） */
+    /* 结果文字：单行在输入框内右侧；双行独占输入框下方一行（左对齐） */
     if (g.has_res) {
         SetTextColor(dc, accent_text_color());
-        RECT rr = { g.res_x, g.ft, g.res_x + g.res_w, g.fb };
+        RECT rr = { g.res_x, g.res_y, g.res_x + g.res_w, g.res_y + g.res_h };
+        UINT align = g.rows == 2 ? DT_LEFT : DT_RIGHT;
         DrawTextW(dc, g_result_text, -1, &rr,
-                  DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                  align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
 
     /* 复制按钮：只在有结果时出现 */
     if (g.has_copy) {
         SetTextColor(dc, copied ? g_theme.ok : g_theme.text);
-        RECT cr = { g.copy_x, g.ft, g.copy_x + g.copy_w, g.fb };
+        RECT cr = { g.copy_x, g.copy_y, g.copy_x + g.copy_w, g.copy_y + g.copy_h };
         DrawTextW(dc, copied ? L"\u5df2\u590d\u5236" : L"\u590d\u5236", -1, &cr,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
@@ -2242,8 +2392,19 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.12");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v4.13");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
+}
+
+static void bar_apply_view(void) {
+    ui_fonts_update();
+    if (g_bar) {
+        bar_attach(); /* 宽度/高度/字号变了：按新形态重挂并重新落位 */
+        bar_layout();
+        RedrawWindow(g_bar, NULL, NULL,
+                     RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    }
+    if (g_panel_visible) panel_place();
 }
 
 static void show_menu(void) {
@@ -2252,6 +2413,32 @@ static void show_menu(void) {
                 g_panel_visible ? L"\u9690\u85cf\u8868\u683c" : L"\u663e\u793a\u8868\u683c");
     AppendMenuW(m, MF_STRING | (autostart_get() ? MF_CHECKED : 0), IDM_AUTOSTART,
                 L"\u5f00\u673a\u542f\u52a8");
+
+    /* 设置：显示行数 / 字号 / 底栏位置（三组互斥勾选） */
+    HMENU sm = CreatePopupMenu();
+    AppendMenuW(sm, MF_STRING, IDM_ROWS_2, L"\u53cc\u884c\uff08\u4e0a\u884c\u8f93\u5165\uff0c\u4e0b\u884c\u7ed3\u679c\uff09");
+    AppendMenuW(sm, MF_STRING, IDM_ROWS_1, L"\u5355\u884c\uff08\u8f93\u5165\u548c\u7ed3\u679c\u540c\u4e00\u884c\uff09");
+    CheckMenuRadioItem(sm, IDM_ROWS_1, IDM_ROWS_2, bar_rows() == 2 ? IDM_ROWS_2 : IDM_ROWS_1, MF_BYCOMMAND);
+    AppendMenuW(sm, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(sm, MF_STRING, IDM_FONT_AUTO, L"\u5b57\u53f7\uff1a\u81ea\u52a8");
+    AppendMenuW(sm, MF_STRING, IDM_FONT_11, L"\u5b57\u53f7\uff1a\u5c0f 11px");
+    AppendMenuW(sm, MF_STRING, IDM_FONT_13, L"\u5b57\u53f7\uff1a\u4e2d 13px");
+    AppendMenuW(sm, MF_STRING, IDM_FONT_15, L"\u5b57\u53f7\uff1a\u5927 15px");
+    int fid = IDM_FONT_AUTO;
+    if (g_font_px == 11) fid = IDM_FONT_11;
+    else if (g_font_px == 13) fid = IDM_FONT_13;
+    else if (g_font_px == 15) fid = IDM_FONT_15;
+    CheckMenuRadioItem(sm, IDM_FONT_AUTO, IDM_FONT_15, fid, MF_BYCOMMAND);
+    AppendMenuW(sm, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(sm, MF_STRING, IDM_POS_AUTO, L"\u4f4d\u7f6e\uff1a\u81ea\u52a8");
+    AppendMenuW(sm, MF_STRING, IDM_POS_LEFT, L"\u4f4d\u7f6e\uff1a\u5c4f\u5e55\u5de6\u4fa7");
+    AppendMenuW(sm, MF_STRING, IDM_POS_RIGHT, L"\u4f4d\u7f6e\uff1a\u5c4f\u5e55\u53f3\u4fa7");
+    int pid = IDM_POS_AUTO;
+    if (g_side_lock && g_bar_side == 1) pid = IDM_POS_LEFT;
+    else if (g_side_lock && g_bar_side == 2) pid = IDM_POS_RIGHT;
+    CheckMenuRadioItem(sm, IDM_POS_AUTO, IDM_POS_RIGHT, pid, MF_BYCOMMAND);
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)sm, L"\u8bbe\u7f6e");
+
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"\u9000\u51fa");
     POINT pt;
@@ -2265,6 +2452,42 @@ static void show_menu(void) {
     switch (cmd) {
     case IDM_TOGGLE: toggle_panel(); break;
     case IDM_AUTOSTART: autostart_set(!autostart_get()); break;
+    case IDM_ROWS_1:
+    case IDM_ROWS_2: {
+        int r = (cmd == IDM_ROWS_1) ? 1 : 2;
+        if (r != g_rows) {
+            g_rows = r;
+            cfg_save_rows(r);
+            bar_apply_view();
+        }
+        break;
+    }
+    case IDM_FONT_AUTO: case IDM_FONT_11: case IDM_FONT_13: case IDM_FONT_15: {
+        int px = (cmd == IDM_FONT_11) ? 11 : (cmd == IDM_FONT_13 ? 13 : (cmd == IDM_FONT_15 ? 15 : 0));
+        if (px != g_font_px) {
+            g_font_px = px;
+            cfg_save_font_px(px);
+            bar_apply_view();
+        }
+        break;
+    }
+    case IDM_POS_AUTO:
+        g_bar_side = 0;
+        g_side_lock = 0;
+        cfg_save_side(0);
+        cfg_save_side_lock(0);
+        bar_apply_view();
+        break;
+    case IDM_POS_LEFT:
+    case IDM_POS_RIGHT: {
+        int side = (cmd == IDM_POS_LEFT) ? 1 : 2;
+        g_bar_side = side;
+        g_side_lock = 1;
+        cfg_save_side(side);
+        cfg_save_side_lock(1);
+        bar_apply_view();
+        break;
+    }
     case IDM_EXIT: PostMessageW(owner, WM_CLOSE, 0, 0); break;
     }
 }
@@ -2325,6 +2548,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     cfg_load_monitor();
     cfg_load_pin();
     cfg_load_side();
+    cfg_load_view();
 
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 1;
 
