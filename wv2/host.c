@@ -56,6 +56,8 @@
 #define IDM_POS_AUTO 3120
 #define IDM_POS_LEFT 3121
 #define IDM_POS_RIGHT 3122
+#define IDM_RECENT 3200      /* 最近打开：3200 + 序号（最多 8 个） */
+#define RECENT_MAX 8
 
 #define WM_TRAY (WM_APP + 1)
 #define WM_APPBAR (WM_APP + 2)
@@ -125,6 +127,11 @@ static int g_hover = 0;             /* 0 无 / 2 复制 / 4 可拖动区 */
 static int g_tracking = 0;          /* TrackMouseEvent 已注册 */
 static wchar_t *g_pend_b64 = NULL;  /* 待保存的 xlsx base64（由页面消息排队到消息循环里处理） */
 static wchar_t g_pend_name[128] = L"";
+static int g_pend_kind = 0;         /* 0 = xlsx，1 = csv */
+static wchar_t g_recent[RECENT_MAX][MAX_PATH * 2];
+static int g_recent_n = 0;
+static int g_page_ready = 0;        /* 页面脚本已就绪（init 时 post get-recent） */
+static wchar_t g_pend_open_path[MAX_PATH * 2] = L"";  /* 页面未就绪时暂存的「最近打开」路径 */
 static wchar_t g_last_dir[MAX_PATH * 2] = L"";  /* 最近打开/保存对话框所在目录，下次默认回到这里 */
 static int g_timer_div = 0;
 static int g_sync_dirty = 0;   /* 底栏输入有未推给表格的内容 */
@@ -737,6 +744,7 @@ static void set_mem_level(int low) {
 }
 
 static void release_webview(void) {
+    g_page_ready = 0;
     if (g_webview19) { g_webview19->lpVtbl->Release(g_webview19); g_webview19 = NULL; }
     if (g_webview) { g_webview->lpVtbl->Release(g_webview); g_webview = NULL; }
     if (g_controller) {
@@ -800,6 +808,121 @@ static void js_escape(const wchar_t *in, wchar_t *out, size_t cch) {
     out[o] = 0;
 }
 
+/* ---------- 最近打开：注册表 Recent（路径按 \n 分隔，首项最新）---------- */
+static void recent_push_page(void) {
+    const size_t cap = RECENT_MAX * (MAX_PATH * 4 + 16) + 128;
+    wchar_t *js = (wchar_t *)malloc(cap * sizeof(wchar_t));
+    if (!js) return;
+    size_t o = (size_t)swprintf(js, cap, L"window.__setRecent && window.__setRecent([");
+    for (int i = 0; i < g_recent_n && o + MAX_PATH * 4 + 8 < cap; i++) {
+        if (i) js[o++] = L',';
+        js[o++] = L'"';
+        for (const wchar_t *p = g_recent[i]; *p && o + 8 < cap; p++) {
+            if (*p == L'\\' || *p == L'"') { js[o++] = L'\\'; js[o++] = *p; }
+            else if (*p == L'\n' || *p == L'\r') continue;
+            else js[o++] = *p;
+        }
+        js[o++] = L'"';
+    }
+    js[o] = 0;
+    wcscat(js, L"])");
+    webview_exec(js);
+    free(js);
+}
+
+static void recent_store(void) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    wchar_t buf[RECENT_MAX * (MAX_PATH * 2 + 2) + 16];
+    buf[0] = 0;
+    for (int i = 0; i < g_recent_n; i++) {
+        if (i) wcscat(buf, L"\n");
+        wcscat(buf, g_recent[i]);
+    }
+    RegSetValueExW(k, L"Recent", 0, REG_SZ, (const BYTE *)buf, (DWORD)((wcslen(buf) + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+}
+
+static void recent_load(void) {
+    HKEY k;
+    g_recent_n = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, KEY_READ, &k) != ERROR_SUCCESS) return;
+    wchar_t buf[RECENT_MAX * (MAX_PATH * 2 + 2) + 16];
+    DWORD sz = sizeof(buf), ty = 0;
+    if (RegQueryValueExW(k, L"Recent", NULL, &ty, (BYTE *)buf, &sz) == ERROR_SUCCESS && ty == REG_SZ) {
+        buf[(sizeof(buf) / sizeof(wchar_t)) - 1] = 0;
+        wchar_t *p = buf;
+        while (*p && g_recent_n < RECENT_MAX) {
+            wchar_t *nl = wcschr(p, L'\n');
+            if (nl) *nl = 0;
+            if (*p) {
+                wcsncpy(g_recent[g_recent_n], p, MAX_PATH * 2 - 1);
+                g_recent[g_recent_n][MAX_PATH * 2 - 1] = 0;
+                g_recent_n++;
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+    RegCloseKey(k);
+}
+
+static void recent_add(const wchar_t *path) {
+    if (!path || !*path) return;
+    int hit = -1;
+    for (int i = 0; i < g_recent_n; i++) {
+        if (!_wcsicmp(g_recent[i], path)) { hit = i; break; }
+    }
+    int pos;
+    if (hit < 0) {
+        pos = (g_recent_n < RECENT_MAX) ? g_recent_n++ : RECENT_MAX - 1;
+    } else {
+        pos = hit;
+    }
+    for (int i = pos; i > 0; i--) {
+        wcsncpy(g_recent[i], g_recent[i - 1], MAX_PATH * 2 - 1);
+        g_recent[i][MAX_PATH * 2 - 1] = 0;
+    }
+    wcsncpy(g_recent[0], path, MAX_PATH * 2 - 1);
+    g_recent[0][MAX_PATH * 2 - 1] = 0;
+    recent_store();
+    recent_push_page();
+}
+
+/* ---------- 覆盖保存前的旧版备份：xxx.xlsx → xxx.bak.xlsx ---------- */
+static void make_backup(const wchar_t *file, wchar_t *out, size_t capchars) {
+    out[0] = 0;
+    DWORD attr = GetFileAttributesW(file);
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return;
+    wchar_t bak[MAX_PATH * 2 + 16];
+    const wchar_t *dot = wcsrchr(file, L'.');
+    const wchar_t *slash = wcsrchr(file, L'\\');
+    if (dot && (!slash || dot > slash) && (dot - file) < MAX_PATH * 2) {
+        swprintf(bak, MAX_PATH * 2 + 16, L"%.*ls.bak%ls", (int)(dot - file), file, dot);
+    } else {
+        swprintf(bak, MAX_PATH * 2 + 16, L"%ls.bak", file);
+    }
+    if (!CopyFileW(file, bak, FALSE)) return;
+    const wchar_t *bb = bak;
+    for (const wchar_t *p = bak; *p; p++) if (*p == L'\\' || *p == L'/') bb = p + 1;
+    wcsncpy(out, bb, capchars - 1);
+    out[capchars - 1] = 0;
+}
+
+/* 保存失败的常见原因 → 可读提示 */
+static void save_err_text(DWORD e, wchar_t *out, size_t capchars) {
+    if (e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION)
+        swprintf(out, capchars, L"文件正被其他程序占用，可能正被 Excel/WPS 打开，请关闭后重试");
+    else if (e == ERROR_ACCESS_DENIED)
+        swprintf(out, capchars, L"没有写入权限，或文件是只读的");
+    else if (e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL)
+        swprintf(out, capchars, L"磁盘空间不足");
+    else if (e == ERROR_PATH_NOT_FOUND || e == ERROR_FILE_NOT_FOUND)
+        swprintf(out, capchars, L"目录不存在或已被删除");
+    else
+        swprintf(out, capchars, L"写入失败（错误码 %lu）", (unsigned long)e);
+}
+
 static void save_feedback(int ok, const wchar_t *text) {
     wchar_t esc[1200], js[1400];
     js_escape(text ? text : L"", esc, 1200);
@@ -819,19 +942,21 @@ static void do_save_pending(void) {
         return;
     }
 
+    int is_csv = g_pend_kind == 1;
     wchar_t file[MAX_PATH * 2];
-    wcsncpy(file, g_pend_name[0] ? g_pend_name : L"计算表.xlsx", MAX_PATH * 2 - 1);
+    wcsncpy(file, g_pend_name[0] ? g_pend_name : (is_csv ? L"计算表.csv" : L"计算表.xlsx"), MAX_PATH * 2 - 1);
     file[MAX_PATH * 2 - 1] = 0;
 
     OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_panel ? g_panel : NULL;
-    ofn.lpstrFilter = L"Excel 工作簿 (*.xlsx)\0*.xlsx\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFilter = is_csv ? L"CSV 文本 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0"
+                             : L"Excel 工作簿 (*.xlsx)\0*.xlsx\0所有文件 (*.*)\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH * 2;
-    ofn.lpstrDefExt = L"xlsx";
-    ofn.lpstrTitle = L"保存为 Excel 文件";
+    ofn.lpstrDefExt = is_csv ? L"csv" : L"xlsx";
+    ofn.lpstrTitle = is_csv ? L"导出 CSV 文件" : L"保存为 Excel 文件";
     ofn.lpstrInitialDir = g_last_dir[0] ? g_last_dir : NULL;
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     if (!GetSaveFileNameW(&ofn)) {
@@ -840,16 +965,24 @@ static void do_save_pending(void) {
         return;
     }
 
+    /* 覆盖已有文件前先留一份旧版备份（xxx.xlsx → xxx.bak.xlsx） */
+    wchar_t bakname[600];
+    make_backup(file, bakname, 600);
+
     int ok = 0;
+    DWORD err = 0;
     HANDLE f = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, NULL);
     if (f != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
         if (WriteFile(f, bytes, (DWORD)len, &written, NULL) && written == (DWORD)len) ok = 1;
+        else err = GetLastError();
         CloseHandle(f);
+    } else {
+        err = GetLastError();
     }
     free(bytes);
-    wchar_t msg[600];
+    wchar_t msg[900];
     {
         wchar_t dirbuf[MAX_PATH * 2];
         wcsncpy(dirbuf, file, MAX_PATH * 2 - 1);
@@ -857,8 +990,15 @@ static void do_save_pending(void) {
         wchar_t *sl = wcsrchr(dirbuf, L'\\');
         if (sl) { *sl = 0; wcsncpy(g_last_dir, dirbuf, MAX_PATH * 2 - 1); g_last_dir[MAX_PATH * 2 - 1] = 0; }
     }
-    if (ok) swprintf(msg, 600, L"已保存：%ls", file);
-    else swprintf(msg, 600, L"保存失败，无法写入：%ls", file);
+    if (ok) {
+        if (bakname[0]) swprintf(msg, 900, L"已保存：%ls（旧版已备份为 %ls）", file, bakname);
+        else swprintf(msg, 900, L"已保存：%ls", file);
+        recent_add(file);
+    } else {
+        wchar_t errbuf[200];
+        save_err_text(err, errbuf, 200);
+        swprintf(msg, 900, L"保存失败：%ls（%ls）", errbuf, file);
+    }
     save_feedback(ok, msg);
 }
 
@@ -891,23 +1031,9 @@ static void open_feedback(int ok, const wchar_t *text) {
     webview_exec(js);
 }
 
-static void do_open_pending(void) {
-    if (!g_webview) return;
-    wchar_t file[MAX_PATH * 2] = L"";
-    OPENFILENAMEW ofn;
-    memset(&ofn, 0, sizeof(ofn));
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = g_panel ? g_panel : NULL;
-    ofn.lpstrFilter = L"Excel 工作簿 (*.xlsx;*.xlsm;*.xls;*.csv)\0*.xlsx;*.xlsm;*.xls;*.csv\0所有文件 (*.*)\0*.*\0";
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH * 2;
-    ofn.lpstrTitle = L"打开 Excel 文件";
-    ofn.lpstrInitialDir = g_last_dir[0] ? g_last_dir : NULL;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
-    if (!GetOpenFileNameW(&ofn)) {
-        open_feedback(0, L"已取消打开");
-        return;
-    }
+/* 读取文件 → base64 → 交给页面解析；via_page=1 时走 __hostOpenPath（页面先确认替换当前内容） */
+static void do_open_path(const wchar_t *file, int via_page) {
+    if (!g_webview || !file || !*file) return;
     {
         wchar_t dirbuf[MAX_PATH * 2];
         wcsncpy(dirbuf, file, MAX_PATH * 2 - 1);
@@ -916,10 +1042,10 @@ static void do_open_pending(void) {
         if (sl) { *sl = 0; wcsncpy(g_last_dir, dirbuf, MAX_PATH * 2 - 1); g_last_dir[MAX_PATH * 2 - 1] = 0; }
     }
 
-    HANDLE f = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+    HANDLE f = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) {
-        open_feedback(0, L"无法读取文件");
+        open_feedback(0, L"无法读取文件（可能被占用、无权限或已删除）");
         return;
     }
     LARGE_INTEGER sz;
@@ -971,12 +1097,34 @@ static void do_open_pending(void) {
         open_feedback(0, L"内存不足");
         return;
     }
-    swprintf(js, jslen, L"window.__loadWorkbook && window.__loadWorkbook(\"%ls\",\"", escn);
+    swprintf(js, jslen, via_page ? L"window.__hostOpenPath && window.__hostOpenPath(\"%ls\",\""
+                                 : L"window.__loadWorkbook && window.__loadWorkbook(\"%ls\",\"", escn);
     wcscat(js, b64);
     wcscat(js, L"\")");
     webview_exec(js);
     free(js);
     free(b64);
+    recent_add(file);
+}
+
+static void do_open_pending(void) {
+    if (!g_webview) return;
+    wchar_t file[MAX_PATH * 2] = L"";
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_panel ? g_panel : NULL;
+    ofn.lpstrFilter = L"Excel 工作簿 (*.xlsx;*.xlsm;*.xls;*.csv)\0*.xlsx;*.xlsm;*.xls;*.csv\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH * 2;
+    ofn.lpstrTitle = L"打开 Excel 文件";
+    ofn.lpstrInitialDir = g_last_dir[0] ? g_last_dir : NULL;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&ofn)) {
+        open_feedback(0, L"已取消打开");
+        return;
+    }
+    do_open_path(file, 0);
 }
 
 static void pin_push_page(void) {
@@ -1051,7 +1199,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.4"
+#define APP_VERSION L"5.5"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -1638,6 +1786,42 @@ static void handle_web_message(const wchar_t *msg) {
         pin_push_page();
         return;
     }
+    if (!wcscmp(msg, L"get-recent")) {
+        g_page_ready = 1;
+        recent_push_page();
+        if (g_pend_open_path[0]) {
+            wchar_t p[MAX_PATH * 2];
+            wcsncpy(p, g_pend_open_path, MAX_PATH * 2 - 1);
+            p[MAX_PATH * 2 - 1] = 0;
+            g_pend_open_path[0] = 0;
+            do_open_path(p, 1);
+        }
+        return;
+    }
+    if (wcsncmp(msg, L"open-recent|", 12) == 0) {
+        int idx = _wtoi(msg + 12);
+        if (idx >= 0 && idx < g_recent_n) do_open_path(g_recent[idx], 1);
+        return;
+    }
+    if (wcsncmp(msg, L"save-csv|", 9) == 0) {
+        const wchar_t *p = msg + 9;
+        const wchar_t *sep = wcschr(p, L'|');
+        if (!sep) return;
+        size_t nl = (size_t)(sep - p);
+        if (nl >= 128) nl = 127;
+        wcsncpy(g_pend_name, p, nl);
+        g_pend_name[nl] = 0;
+        const wchar_t *data = sep + 1;
+        size_t dl = wcslen(data);
+        wchar_t *copy = (wchar_t *)malloc((dl + 1) * sizeof(wchar_t));
+        if (!copy) return;
+        memcpy(copy, data, (dl + 1) * sizeof(wchar_t));
+        free(g_pend_b64);
+        g_pend_b64 = copy;
+        g_pend_kind = 1;
+        if (g_app) PostMessageW(g_app, WM_APP_SAVE, 0, 0);
+        return;
+    }
     if (wcsncmp(msg, L"set-pin|", 8) == 0) {
         int on = msg[8] == L'1';
         if (on != g_pinned) {
@@ -1700,6 +1884,7 @@ static void handle_web_message(const wchar_t *msg) {
         memcpy(copy, data, (dl + 1) * sizeof(wchar_t));
         free(g_pend_b64);
         g_pend_b64 = copy;
+        g_pend_kind = 0;
         if (g_app) PostMessageW(g_app, WM_APP_SAVE, 0, 0);
         return;
     }
@@ -1787,6 +1972,14 @@ static int ensure_webview(void) {
     }
 
     g_controller->lpVtbl->put_IsVisible(g_controller, TRUE);
+    /* 允许把文件从资源管理器拖进面板（网页里用 HTML5 drop 接收） */
+    {
+        ICoreWebView2Controller4 *c4 = NULL;
+        if (SUCCEEDED(g_controller->lpVtbl->QueryInterface(g_controller, &IID_ICoreWebView2Controller4, (void **)&c4)) && c4) {
+            c4->lpVtbl->put_AllowExternalDrop(c4, TRUE);
+            c4->lpVtbl->Release(c4);
+        }
+    }
     if (FAILED(g_controller->lpVtbl->get_CoreWebView2(g_controller, &g_webview)) || !g_webview) goto out;
     if (SUCCEEDED(g_webview->lpVtbl->QueryInterface(g_webview, &IID_ICoreWebView2_19, (void **)&g_webview19)) && g_webview19)
         set_mem_level(0);
@@ -3083,6 +3276,18 @@ static void toggle_panel(void) {
 
 static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_DROPFILES: {
+        /* 兜底：WebView2 没有接手拖放时，直接由面板窗口接收拖入的文件 */
+        HDROP hd = (HDROP)wp;
+        wchar_t f[MAX_PATH * 2];
+        if (DragQueryFileW(hd, 0xFFFFFFFF, NULL, 0) >= 1 && DragQueryFileW(hd, 0, f, MAX_PATH * 2)) {
+            show_panel();
+            if (g_page_ready) do_open_path(f, 1);
+            else { wcsncpy(g_pend_open_path, f, MAX_PATH * 2 - 1); g_pend_open_path[MAX_PATH * 2 - 1] = 0; }
+        }
+        DragFinish(hd);
+        return 0;
+    }
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -3131,7 +3336,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.4");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.5");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -3177,6 +3382,21 @@ static void show_menu(void) {
     else if (g_side_lock && g_bar_side == 2) pid = IDM_POS_RIGHT;
     CheckMenuRadioItem(sm, IDM_POS_AUTO, IDM_POS_RIGHT, pid, MF_BYCOMMAND);
     AppendMenuW(m, MF_POPUP, (UINT_PTR)sm, L"\u8bbe\u7f6e");
+
+    /* 最近打开的子菜单：显示文件名（完整路径见提示不显示），点击直接打开 */
+    HMENU rm = CreatePopupMenu();
+    if (g_recent_n == 0) {
+        AppendMenuW(rm, MF_STRING | MF_GRAYED, 0, L"\uff08\u6682\u65e0\uff09");
+    } else {
+        for (int i = 0; i < g_recent_n; i++) {
+            const wchar_t *base = g_recent[i];
+            for (const wchar_t *p = g_recent[i]; *p; p++) if (*p == L'\\' || *p == L'/') base = p + 1;
+            wchar_t label[MAX_PATH * 2 + 16];
+            swprintf(label, MAX_PATH * 2 + 16, L"%ls", base);
+            AppendMenuW(rm, MF_STRING, IDM_RECENT + i, label);
+        }
+    }
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)rm, L"\u6700\u8fd1\u6253\u5f00");
 
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, IDM_CHECK_UPD, L"\u68c0\u67e5\u66f4\u65b0");
@@ -3230,6 +3450,16 @@ static void show_menu(void) {
     }
     case IDM_CHECK_UPD: upd_manual_check(); break;
     case IDM_EXIT: PostMessageW(owner, WM_CLOSE, 0, 0); break;
+    default:
+        if (cmd >= IDM_RECENT && cmd < IDM_RECENT + RECENT_MAX && cmd - IDM_RECENT < g_recent_n) {
+            wchar_t p[MAX_PATH * 2];
+            wcsncpy(p, g_recent[cmd - IDM_RECENT], MAX_PATH * 2 - 1);
+            p[MAX_PATH * 2 - 1] = 0;
+            show_panel();
+            if (g_page_ready) do_open_path(p, 1);
+            else { wcsncpy(g_pend_open_path, p, MAX_PATH * 2 - 1); g_pend_open_path[MAX_PATH * 2 - 1] = 0; }
+        }
+        break;
     }
 }
 
@@ -3330,6 +3560,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     g_panel = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"ExcelCalcPanel", L"Excel \u8ba1\u7b97\u5668",
                               WS_POPUP, 0, 0, 10, 10, NULL, NULL, hInst, NULL);
 
+    DragAcceptFiles(g_panel, TRUE);
+    recent_load();
     bar_open();
     tray_add();
     upd_auto_check();

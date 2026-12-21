@@ -3,7 +3,7 @@
 Windows 任务栏上的算式条 + 随手可开的表格面板。  
 A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
 
-- 下载 / Download: [ExcelCalc-v5.4.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
+- 下载 / Download: [ExcelCalc-v5.5.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
 - 许可证 / License: [MIT](LICENSE)
 
 ## 功能特性
@@ -22,8 +22,12 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 - 点任务栏上的表格按钮 / 结果区 / 托盘图标弹出，点外部或按 Esc 收起
 - 底栏输入的算式或数字会实时同步到表格当前选中的单元格（`=` 开头按公式写入）
 - **新建**：清空当前表格，回到空白工作表（有内容时页内确认框确认，不依赖系统弹窗）
-- **打开 Excel**：支持 `.xlsx / .xlsm / .xls / .csv`，导入多工作表、公式、数值、合并单元格、列宽行高、数字/日期格式（上限 5000 行 × 200 列、20 MB）；当前表格有内容时先确认
-- **保存 Excel**：导出整个工作簿为 `.xlsx`（公式、格式、列宽行高、合并单元格、批注图片）；默认沿用原文件名并记住上次目录，可直接覆盖原文件或改名另存
+- **打开 Excel**：支持 `.xlsx / .xlsm / .xls / .csv`，导入多工作表、公式、数值、合并单元格、列宽行高、数字/日期格式，以及字体/字号/粗体/斜体/下划线/字色/底色/对齐/换行/边框/冻结窗格等样式（上限 5000 行 × 200 列、20 MB）。当前表格有内容时先确认；打开 `.xlsm` 会提示宏不会加载/运行、保存只存 `.xlsx`；超出上限时先确认只载入前 5000 行/200 列；遇到本表格不支持的函数会在打开时列出提示
+- **保存 Excel**：导出整个工作簿为 `.xlsx`（公式、格式、列宽行高、合并单元格、批注图片、冻结窗格）；默认沿用原文件名并记住上次目录，可直接覆盖原文件或改名另存；覆盖已有文件前自动把旧文件备份为 `.bak`，保存失败会说明原因
+- **最近打开**：托盘右键菜单「最近打开」与顶栏打开按钮旁的下拉列表（最多 8 个），点击即打开
+- **拖拽打开**：把 `.xlsx / .xlsm / .xls / .csv` 拖进面板即可打开（先确认是否替换当前内容）
+- **右键菜单**：撤销 / 重做、复制 / 粘贴、底色 / 字色、合并单元格、小数位（常规 / 0 / 0.0 / 0.00 / 0.000 / 0.0000 / 科学）、冻结窗格（首行 / 首列 / 首行+首列 / 取消）、导出当前工作表为 CSV
+- **选区统计**：选中区域后在右下角显示求和 / 平均 / 计数 / 最小 / 最大（超过 5 万格不统计）
 - **多工作表**：底部工作表栏常驻，`+` 新增工作表，右键标签可重命名 / 复制 / 删除
 - 公式场景自动把全角符号转半角（字符串字面量内保持原样），普通文本不改写；支持中文输入法组合输入
 - 面板隐藏后闲置 5 分钟自动释放 WebView2 内存
@@ -36,7 +40,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 ## 安装使用
 
-1. 解压发布包 `ExcelCalc-v5.4.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
+1. 解压发布包 `ExcelCalc-v5.5.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
 2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
 3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
 
