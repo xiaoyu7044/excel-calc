@@ -4,7 +4,7 @@ Windows 任务栏上的算式条 + 随手可开的表格面板。
 A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
 
 - 项目主页 / Homepage: <https://mc.mcgg.cc/software>
-- 下载 / Download: [ExcelCalc-v5.0.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest) / <https://mc.mcgg.cc/software>
+- 下载 / Download: [ExcelCalc-v5.1.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest) / <https://mc.mcgg.cc/software>
 - 许可证 / License: [MIT](LICENSE)
 
 ## 功能特性
@@ -36,7 +36,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 ## 安装使用
 
-1. 解压发布包 `ExcelCalc-v5.0.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
+1. 解压发布包 `ExcelCalc-v5.1.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
 2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
 3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
 
@@ -68,7 +68,7 @@ wv2/
   ExcelCalc.ico       图标
   sdk/                WebView2 SDK 头文件与 Loader
 build_v4.sh           构建脚本
-dist/ExcelCalc-v5.0.zip 发布包
+dist/ExcelCalc-v5.1.zip 发布包
 ```
 
 更详细的实现说明见 [`wv2/源码说明.txt`](wv2/源码说明.txt)。

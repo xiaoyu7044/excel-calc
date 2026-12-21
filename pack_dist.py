@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """打包 ExcelCalc 发布 zip（Python zipfile，非 ASCII 文件名带 UTF-8 标志，避免 Windows 解压乱码）。
-用法: python3 pack_dist.py v5.0   → dist/ExcelCalc-v5.0.zip 并同步固定别名 dist/ExcelCalc-v4.zip
+用法: python3 pack_dist.py 5.1   → dist/ExcelCalc-v5.1.zip（不再复制 v4.zip 兼容别名）
 """
 import os
-import shutil
 import sys
 import zipfile
 
@@ -31,7 +30,6 @@ def main():
                 for fn in sorted(fns):
                     fp = os.path.join(dp, fn)
                     z.write(fp, os.path.relpath(fp, SRC))
-    shutil.copyfile(out, os.path.join(ROOT, "dist", "ExcelCalc-v4.zip"))
     print("OK", out, os.path.getsize(out), "bytes")
 
 
