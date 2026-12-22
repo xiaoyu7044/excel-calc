@@ -46,6 +46,7 @@
 #define IDM_AUTOSTART 3003
 #define IDM_EXIT 3004
 #define IDM_CHECK_UPD 3005
+#define IDM_HELP 3006
 /* 设置子菜单：显示行数 / 字号 / 底栏位置 */
 #define IDM_ROWS_1 3101
 #define IDM_ROWS_2 3102
@@ -147,6 +148,7 @@ static wchar_t g_recent[RECENT_MAX][MAX_PATH * 2];
 static int g_recent_n = 0;
 static int g_page_ready = 0;        /* 页面脚本已就绪（init 时 post get-recent） */
 static wchar_t g_pend_open_path[MAX_PATH * 2] = L"";  /* 页面未就绪时暂存的「最近打开」路径 */
+static int g_pend_help = 0;                         /* 页面未就绪时暂存的「打开帮助」 */
 static wchar_t g_last_dir[MAX_PATH * 2] = L"";  /* 最近打开/保存对话框所在目录，下次默认回到这里 */
 static int g_timer_div = 0;
 static int g_sync_dirty = 0;   /* 底栏输入有未推给表格的内容 */
@@ -189,6 +191,7 @@ static int g_webview_busy = 0;
 static void toggle_panel(void);
 static void hide_panel(void);
 static void show_menu(void);
+static void show_help(void);
 static void panel_place(void);
 static void appbar_dock(HWND hwnd);
 static void bar_open(void);
@@ -461,10 +464,38 @@ static double xprimary(ExprParser *p) {
         return v;
     }
     if (iswdigit((wint_t)*p->s) || *p->s == L'.') {
+        /* 允许从 Excel 复制来的千分位写法 1,234.5：仅当首段 1–3 位、其后每组恰好 3 位才当分隔符，
+           避免把 C(10,3) / log(100,10) 的参数逗号吃进数字里 */
+        const wchar_t *q = p->s;
+        wchar_t numbuf[80];
+        int nb = 0;
+        int dlen = 0;
+        while (iswdigit((wint_t)*q)) {
+            if (nb < 78) numbuf[nb++] = *q;
+            dlen++; q++;
+        }
+        if (dlen >= 1 && dlen <= 3 && *q == L',') {
+            const wchar_t *g = q;
+            while (*g == L',' && iswdigit((wint_t)g[1]) && iswdigit((wint_t)g[2]) &&
+                   iswdigit((wint_t)g[3]) && !iswdigit((wint_t)g[4])) {
+                if (nb + 3 < 78) { memcpy(numbuf + nb, g + 1, 3 * sizeof(wchar_t)); nb += 3; }
+                g += 4;
+            }
+            if (g != q) q = g;
+        }
+        if (*q == L'.') {
+            if (nb < 78) numbuf[nb++] = *q;
+            q++;
+            while (iswdigit((wint_t)*q)) {
+                if (nb < 78) numbuf[nb++] = *q;
+                q++;
+            }
+        }
+        numbuf[nb] = 0;
         wchar_t *end = NULL;
-        double v = wcstod(p->s, &end);
-        if (end == p->s) { xerr(p, L"数字写法有误"); return 0; }
-        p->s = end;
+        double v = wcstod(numbuf, &end);
+        if (end == numbuf) { xerr(p, L"数字写法有误"); return 0; }
+        p->s = q;
         return v;
     }
     if (iswalpha((wint_t)*p->s)) {
@@ -1368,7 +1399,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.12"
+#define APP_VERSION L"5.13"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -1972,6 +2003,10 @@ static void handle_web_message(const wchar_t *msg) {
     if (!wcscmp(msg, L"get-recent")) {
         g_page_ready = 1;
         recent_push_page();
+        if (g_pend_help) {
+            g_pend_help = 0;
+            webview_exec(L"window.__ecShowHelp&&window.__ecShowHelp()");
+        }
         if (g_pend_open_path[0]) {
             wchar_t p[MAX_PATH * 2];
             wcsncpy(p, g_pend_open_path, MAX_PATH * 2 - 1);
@@ -3183,33 +3218,78 @@ static void trim_range(const wchar_t *s, const wchar_t *e, wchar_t *out, int cap
 }
 
 /* 1 = 换算成功；0 = 不像换算写法（走算式报错）；-1 = 是换算但失败（err 写明原因） */
+/* 单位换算：<算式> <源单位> [to|->|→] <目标单位>
+   左边先当算式求值（(2+3)*1000 mm to m、1,234 mm to m 都能算），再按单位词典换算。 */
 static int uc_try(const wchar_t *in, double *out, wchar_t *outunit, int ocap, wchar_t *err, int ecap) {
     if (err && ecap > 0) err[0] = 0;
-    const wchar_t *p = in;
-    while (*p == L' ' || *p == L'\t') p++;
-    wchar_t *numend = NULL;
-    double v = wcstod(p, &numend);
-    if (numend == p || !isfinite(v)) return 0;
-    const wchar_t *q = numend;
-    while (*q == L' ' || *q == L'\t') q++;
-    if (!*q) return 0;
     const wchar_t *sep = NULL, *sep2 = NULL;
-    for (const wchar_t *r = q; *r; r++) {
+    for (const wchar_t *r = in; *r; r++) {
         if (*r == L'\u2192' || *r == L'\u21d2') { sep = r; sep2 = r + 1; break; }
         if (r[0] == L'-' && r[1] == L'>') { sep = r; sep2 = r + 2; break; }
         if ((r[0] == L' ' || r[0] == L'\t') &&
             (r[1] == L't' || r[1] == L'T') && (r[2] == L'o' || r[2] == L'O') &&
-            (r[3] == L' ' || r[3] == L'\t')) { sep = r; sep2 = r + 4; break; }
+            (r[3] == L' ' || r[3] == L'\t' || r[3] == 0)) { sep = r; sep2 = r[3] ? r + 4 : r + 3; break; }
     }
     if (!sep) return 0;
-    wchar_t from[40], to[40];
-    trim_range(q, sep, from, 40);
+    wchar_t left[256], to[40], from[40], exprpart[256], lerr[64];
+    trim_range(in, sep, left, 256);
     trim_range(sep2, sep2 + wcslen(sep2), to, 40);
-    if (!from[0] || !to[0]) {
+    if (!left[0] || !to[0]) {
         if (err && ecap > 1) { wcsncpy(err, L"换算写法：10 m to mm", (size_t)ecap - 1); err[ecap - 1] = 0; }
         return -1;
     }
     uc_load_dict();
+    /* 从 left 末尾认源单位：取词典里最长的、位于 left 末尾且边界成立的单位名 */
+    int fidx = -1;
+    size_t llen = wcslen(left), best = 0;
+    for (int i = 0; i < g_uc_n; i++) {
+        size_t ul = wcslen(g_uc[i].name);
+        if (!ul || ul > llen || ul <= best) continue;
+        const wchar_t *tail = left + (llen - ul);
+        if (!uc_ieq(tail, g_uc[i].name)) continue;
+        if (llen > ul) {
+            wchar_t pre = left[llen - ul - 1];
+            if (!(pre == L' ' || pre == L'\t' || iswdigit((wint_t)pre) || pre == L')' || pre == L'.' || pre == L'%')) continue;
+        }
+        best = ul;
+        fidx = i;
+    }
+    if (fidx >= 0) {
+        wcsncpy(from, g_uc[fidx].name, 39);
+        from[39] = 0;
+        size_t el = llen - best;
+        trim_range(left, left + el, exprpart, 256);
+        if (!exprpart[0]) {
+            if (err && ecap > 1) { wcsncpy(err, L"换算左边要有数值", (size_t)ecap - 1); err[ecap - 1] = 0; }
+            return -1;
+        }
+    } else {
+        /* 末尾不是已知单位：按写法拆出「数字 单位」给后面的报错用（未知单位「xxx」） */
+        const wchar_t *lastsp = NULL;
+        for (const wchar_t *r = left; *r; r++) if (*r == L' ' || *r == L'\t') lastsp = r;
+        if (lastsp) {
+            trim_range(left, lastsp, exprpart, 256);
+            trim_range(lastsp + 1, left + llen, from, 40);
+        } else {
+            exprpart[0] = 0;
+            wcsncpy(from, left, 39);
+            from[39] = 0;
+        }
+    }
+    double v;
+    if (exprpart[0]) {
+        if (!eval_expression(exprpart, &v, lerr, 64)) {
+            if (err && ecap > 1) { wcsncpy(err, lerr[0] ? lerr : L"换算左边算式有误", (size_t)ecap - 1); err[ecap - 1] = 0; }
+            return -1;
+        }
+        if (!isfinite(v)) {
+            if (err && ecap > 1) { wcsncpy(err, L"换算结果超出范围", (size_t)ecap - 1); err[ecap - 1] = 0; }
+            return -1;
+        }
+    } else {
+        /* 没写数值：不像换算写法，交回算式报错 */
+        return 0;
+    }
     for (int c = 0; c < g_ucc_n; c++) {
         int si = -1, di = -1;
         for (int i = g_ucc[c].first; i < g_ucc[c].first + g_ucc[c].count && i < g_uc_n; i++) {
@@ -3443,7 +3523,7 @@ static void do_eval(void) {
             do_copy();
             SendMessageW(g_edit, EM_SETSEL, 0, -1);
         } else {
-            g_last_result[0] = 0;
+            /* 报错只改显示，保留上次正确结果（复制按钮与 ans 仍可用） */
             swprintf(out, 128, L"= 错误：%ls", cerr[0] ? cerr : err);
             result_set(out);
             result_echo(in, out);
@@ -3478,7 +3558,17 @@ static int dbl_click_hit(HWND h) {
 
 static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_KEYDOWN && wp == VK_RETURN) { do_eval(); return 0; }
-    if (msg == WM_KEYDOWN && wp == VK_ESCAPE) { hide_panel(); return 0; }
+    if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
+        /* 输入非空先清空输入（结果一并清掉），空了再收起表格面板 */
+        if (GetWindowTextLengthW(g_edit) > 0) {
+            g_hist_idx = -1;
+            SetWindowTextW(g_edit, L"");
+            bar_preview();
+        } else {
+            hide_panel();
+        }
+        return 0;
+    }
     if (msg == WM_KEYDOWN && (wp == VK_UP || wp == VK_DOWN)) { hist_nav(wp == VK_UP ? -1 : 1); return 0; }
     if (msg == WM_CHAR) {
         if (wp == L'\r' || wp == L'\n' || wp == 27) return 0;
@@ -3980,6 +4070,14 @@ static void toggle_panel(void) {
     if (g_panel_visible) hide_panel(); else show_panel();
 }
 
+/* v5.13：显示表格并打开「算式与单位说明」帮助弹窗（页面未就绪时暂存，就绪后补开） */
+static void show_help(void) {
+    if (!g_panel_visible) show_panel();
+    if (!g_panel_visible) return;
+    if (g_page_ready) webview_exec(L"window.__ecShowHelp&&window.__ecShowHelp()");
+    else g_pend_help = 1;
+}
+
 static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_DROPFILES: {
@@ -4042,7 +4140,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.12");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.13");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -4144,6 +4242,7 @@ static void show_menu(void) {
     AppendMenuW(m, MF_POPUP, (UINT_PTR)rm, L"\u6700\u8fd1\u6253\u5f00");
 
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, IDM_HELP, L"\u4f7f\u7528\u5e2e\u52a9\uff08\u7b97\u5f0f\u4e0e\u5355\u4f4d\uff09");
     AppendMenuW(m, MF_STRING, IDM_CHECK_UPD, L"\u68c0\u67e5\u66f4\u65b0");
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"\u9000\u51fa");
     POINT pt;
@@ -4156,6 +4255,7 @@ static void show_menu(void) {
     PostMessageW(owner, WM_NULL, 0, 0);
     switch (cmd) {
     case IDM_TOGGLE: toggle_panel(); break;
+    case IDM_HELP: show_help(); break;
     case IDM_AUTOSTART: autostart_set(!autostart_get()); break;
     case IDM_ROWS_1:
     case IDM_ROWS_2: {

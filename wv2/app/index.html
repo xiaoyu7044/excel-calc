@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.12</title>
+<title>Excel 计算器 v5.13</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -277,11 +277,52 @@
   #calc-rc-csvrow .calc-rc-btn { flex: 1; }
   #selStat { position: absolute; right: 14px; bottom: 62px; z-index: 90000; display: none; padding: 3px 10px; border-radius: 12px; background: var(--bg); border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(13,43,69,.18); color: var(--fg); font: 11.5px/1.4 "Microsoft YaHei", "Segoe UI", sans-serif; pointer-events: none; white-space: nowrap; }
   #selStat.on { display: block; }
+
+  /* ---------- v5.13：算式与单位说明（帮助弹窗） ---------- */
+  #helpOv {
+    --uc-card:#ffffff; --uc-line:#e3e8ee; --uc-soft:#f7f9fb; --uc-tint:#eaf3fc;
+    --uc-ink:#12263a; --uc-num:#0b4f93; --uc-em:#b35309; --uc-muted:#7b8b99; --uc-input:#c5d0dc;
+    position: fixed; inset: 0; z-index: 240000; display: none;
+    align-items: center; justify-content: center; background: rgba(15,25,40,.28);
+    font: 13px/1.5 "Microsoft YaHei", "Segoe UI", sans-serif; color: var(--fg);
+  }
+  #helpOv.on { display: flex; }
+  html[data-theme="dark"] #helpOv {
+    --uc-card:#262b31; --uc-line:#39424c; --uc-soft:#2c3238; --uc-tint:#1d3a55;
+    --uc-ink:#eaf2fa; --uc-num:#9fd0ff; --uc-em:#ffb547; --uc-muted:#9aa7b4; --uc-input:#47525e;
+    background: rgba(0,0,0,.45);
+  }
+  #helpDlg {
+    width: 440px; max-width: calc(100vw - 16px); max-height: calc(100vh - 24px);
+    background: var(--uc-card); border: 1px solid #cfd8e3; border-radius: 10px;
+    box-shadow: 0 12px 40px rgba(10,25,45,.30), 0 2px 6px rgba(10,25,45,.18);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  html[data-theme="dark"] #helpDlg { border-color: #4a5561; }
+  #helpDlg .h-head { height: 46px; flex: none; display: flex; align-items: center; padding: 0 14px; border-bottom: 1px solid var(--uc-line); }
+  #helpDlg .h-head .t { font-size: 14px; font-weight: 600; letter-spacing: .3px; color: var(--uc-ink); }
+  #helpDlg .h-head .s { font-size: 11.5px; color: var(--uc-muted); margin-left: 8px; }
+  #helpDlg .uc-x { margin-left: auto; }
+  #helpBody { padding: 11px 14px 13px; overflow-y: auto; flex: 1; min-height: 0; user-select: text; }
+  .hp-sec { margin-bottom: 12px; }
+  .hp-sec:last-child { margin-bottom: 2px; }
+  .hp-h { font-size: 12px; font-weight: 700; color: var(--uc-num); letter-spacing: .3px; margin-bottom: 4px; }
+  .hp-li { position: relative; padding-left: 12px; margin: 2px 0; color: var(--uc-ink); }
+  .hp-li::before { content: "·"; position: absolute; left: 2px; color: var(--uc-muted); }
+  .hp-li code, .hp-p code { font: 12px Consolas, "DejaVu Sans Mono", monospace; background: var(--uc-soft); border: 1px solid var(--uc-line); border-radius: 3px; padding: 0 4px; color: var(--uc-num); }
+  .hp-cat { display: flex; gap: 6px; padding: 4px 0; border-bottom: 1px dashed var(--uc-line); }
+  .hp-cat:last-child { border-bottom: 0; }
+  .hp-cat .cn { flex: none; width: 74px; color: var(--uc-muted); font-size: 11.5px; padding-top: 3px; }
+  .hp-cat .us { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+  .hp-cat .us span { font: 11.5px/18px Consolas, "DejaVu Sans Mono", monospace; background: var(--uc-soft); border: 1px solid var(--uc-line); border-radius: 4px; padding: 0 5px; color: var(--uc-ink); }
+  .uc-hbtn { margin-left: auto; height: 24px; padding: 0 9px; border-radius: 4px; border: 1px solid var(--uc-line); background: var(--uc-soft); color: var(--uc-muted); font: 11.5px "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default; flex: none; }
+  .uc-hbtn:hover { border-color: #9cc6ee; color: var(--uc-num); }
+  #ucDlg .uc-head .uc-x { margin-left: 4px; }
 </style>
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.12">表格</span>
+  <span id="title" title="Excel 计算器 v5.13">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -2777,6 +2818,7 @@
     window.__ucDict = function (status, b64) {
       applyDictionary(status, b64);
       afterDict();
+      if (helpOv.classList.contains('on')) renderHelp();
     };
 
     function num(v, sig) {
@@ -2831,6 +2873,7 @@
     ov.innerHTML =
       '<div id="ucDlg" role="dialog" aria-modal="true" aria-labelledby="ucTitle">' +
         '<div class="uc-head"><span class="t" id="ucTitle">单位换算</span><span class="s">有限元常用</span>' +
+          '<button type="button" class="uc-hbtn" id="ucHelp" title="底栏算式与单位写法说明">写法说明</button>' +
           '<button type="button" class="uc-x" id="ucClose" title="关闭 (Esc)">✕</button></div>' +
         '<div class="uc-chips" id="ucCats"></div>' +
         '<div id="ucDictMsg" class="uc-dmsg"></div>' +
@@ -3104,12 +3147,13 @@
     dlg.addEventListener('keydown', function (e) {
       e.stopPropagation();
       var kc = e.keyCode || e.which;
-      if (kc === 27) { e.preventDefault(); closeDialog(); }
+      if (kc === 27) { if (helpOv.classList.contains('on')) return; e.preventDefault(); closeDialog(); }
       else if (kc === 13) { e.preventDefault(); fillCell(); }
     });
     // 捕获阶段拦下 Escape（焦点可能不在弹窗里）
     document.addEventListener('keydown', function (e) {
       if (ov.style.display !== 'flex') return;
+      if (helpOv.classList.contains('on')) return; /* 帮助在上层时 Esc 先关帮助 */
       if ((e.keyCode || e.which) === 27) { e.preventDefault(); closeDialog(); }
     }, true);
 
@@ -3120,6 +3164,61 @@
       switchCat(a.cat, a.unit, b.unit);
       valEl.value = String(v); convert(); return curOut;
     };
+    /* ---------- v5.13：算式与单位说明（帮助弹窗） ---------- */
+    var helpOv = document.createElement('div');
+    helpOv.id = 'helpOv';
+    helpOv.innerHTML =
+      '<div id="helpDlg" role="dialog" aria-modal="true" aria-labelledby="helpTitle">' +
+        '<div class="h-head"><span class="t" id="helpTitle">算式与单位说明</span><span class="s">底栏直接输入，回车出结果</span>' +
+          '<button type="button" class="uc-x" id="helpClose" title="关闭 (Esc)">✕</button></div>' +
+        '<div id="helpBody"></div>' +
+      '</div>';
+    document.body.appendChild(helpOv);
+    function helpEsc(s) {
+      return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+    function renderHelp() {
+      var cats = (CATS && CATS.length ? CATS : FACTORY);
+      var unitRows = cats.map(function (c) {
+        return '<div class="hp-cat"><span class="cn">' + helpEsc(c.name) + '</span><span class="us">' +
+          c.units.map(function (u) { return '<span>' + helpEsc(u[0]) + '</span>'; }).join('') + '</span></div>';
+      }).join('');
+      document.getElementById('helpBody').innerHTML =
+        '<div class="hp-sec"><div class="hp-h">一、底栏直接算</div>' +
+          '<div class="hp-li">运算符 <code>+ - * / ^ ( )</code>，百分号 <code>%</code>，阶乘 <code>!</code>，常量 <code>pi</code> <code>e</code></div>' +
+          '<div class="hp-li">百分数按计算器习惯：<code>200*15%</code> = 30，<code>200+10%</code> = 220</div>' +
+          '<div class="hp-li">函数：<code>sqrt</code> <code>sin</code> <code>cos</code> <code>tan</code>（弧度）<code>sind</code> <code>cosd</code> <code>tand</code>（角度）<code>asin</code> <code>acos</code> <code>atan</code> <code>ln</code> <code>log</code> <code>log10</code> <code>exp</code> <code>abs</code> <code>floor</code> <code>ceil</code> <code>round(x)</code> <code>round(x,2)</code> <code>pow</code> <code>mod</code> <code>min</code> <code>max</code></div>' +
+          '<div class="hp-li">组合/排列：<code>C(10,3)</code> = 120，<code>P(10,3)</code> = 720；对数可指定底：<code>log(8,2)</code> = 3</div>' +
+          '<div class="hp-li">数字可以带千分位：<code>1,234.56</code>，从 Excel 复制粘进来也能认；全角符号自动转半角</div>' +
+        '</div>' +
+        '<div class="hp-sec"><div class="hp-h">二、连算与按键</div>' +
+          '<div class="hp-li">接着上次结果算：开头直接打运算符，如 <code>+5</code>、<code>*2</code>；或用 <code>ans</code>（<code>ans*2</code>）</div>' +
+          '<div class="hp-li">空输入按回车 = 把上次结果填回输入框</div>' +
+          '<div class="hp-li"><code>↑</code> / <code>↓</code> 翻历史（最近 20 条）；右键菜单「历史记录」也能选</div>' +
+          '<div class="hp-li">回车即出结果并复制；<code>Esc</code> 清空输入（输入为空时再按才收起表格）；出错时上次正确结果仍保留</div>' +
+        '</div>' +
+        '<div class="hp-sec"><div class="hp-h">三、单位换算</div>' +
+          '<div class="hp-li">写法：<code>&lt;数值或算式&gt; &lt;源单位&gt; to &lt;目标单位&gt;</code>，<code>to</code> 也可写成 <code>-&gt;</code> 或 <code>→</code></div>' +
+          '<div class="hp-li">例：<code>10 m to mm</code>、<code>5 in to mm</code>、<code>1 kip to kN</code>、<code>100 °C to °F</code>、<code>(2+3)*1000 mm to m</code></div>' +
+          '<div class="hp-li">单位按单位词典 unitconv.json 识别，只换同一类单位；点表格顶部「换算」可打开可视化换算并按需编辑词典</div>' +
+          '<div class="hp-li">报错会写明原因：未知单位 / 不是同一类单位 / 换算写法不对</div>' +
+        '</div>' +
+        '<div class="hp-sec"><div class="hp-h">四、当前单位表（按类别）</div>' + unitRows + '</div>';
+    }
+    function helpClose() { helpOv.classList.remove('on'); }
+    function helpOpen() {
+      requestDict();
+      renderHelp();
+      helpOv.classList.add('on');
+    }
+    document.getElementById('helpClose').addEventListener('click', helpClose);
+    helpOv.addEventListener('click', function (e) { if (e.target === helpOv) helpClose(); });
+    document.addEventListener('keydown', function (e) {
+      if (!helpOv.classList.contains('on')) return;
+      if ((e.keyCode || e.which) === 27) { e.preventDefault(); e.stopPropagation(); helpClose(); }
+    }, true);
+    window.__ecShowHelp = helpOpen;
+    document.getElementById('ucHelp').addEventListener('click', function () { helpOpen(); });
     window.__ucOpen = openDialog;
   })();
 
