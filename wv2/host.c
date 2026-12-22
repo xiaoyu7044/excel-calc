@@ -63,8 +63,9 @@
 #define IDM_PREC_12 3131
 #define IDM_PREC_15 3132
 #define IDM_GROUP 3133
-#define IDM_HIST 3300        /* 计算历史：3300 + 序号（最多 20 个） */
-#define HIST_MAX 20
+#define IDM_HIST 3300        /* 计算历史：3300 + 序号（最多 50 个） */
+#define IDM_HIST_CLEAR 3399
+#define HIST_MAX 50
 
 #define WM_TRAY (WM_APP + 1)
 #define WM_APPBAR (WM_APP + 2)
@@ -454,6 +455,14 @@ static int xargc_need(ExprParser *p, const wchar_t *fn, int na, int lo, int hi) 
     return 0;
 }
 
+/* 四舍五入（半数远离 0，正负对称）；带相对容差，避免 1.005*100=100.49999999999999 这类浮点误差落到下一位 */
+static double xround_half(double x) {
+    double a = fabs(x);
+    double eps = 1e-12 * (a > 1.0 ? a : 1.0);
+    double r = floor(a + 0.5 + eps);
+    return x < 0 ? -r : r;
+}
+
 static double xprimary(ExprParser *p) {
     xskip(p);
     if (*p->s == L'(') {
@@ -557,9 +566,9 @@ static double xprimary(ExprParser *p) {
         if (!wcscmp(name, L"ceil")) { if (!xargc_need(p, L"ceil", na, 1, 1)) return 0; return ceil(a[0]); }
         if (!wcscmp(name, L"round")) {
             if (!xargc_need(p, L"round", na, 1, 2)) return 0;
-            if (na == 1) return floor(a[0] + 0.5);
+            if (na == 1) return xround_half(a[0]);
             double k = pow(10.0, floor(a[1] + 0.5));
-            return floor(a[0] * k + 0.5) / k;
+            return xround_half(a[0] * k) / k;
         }
         if (!wcscmp(name, L"c") || !wcscmp(name, L"p")) {   /* 组合 C(n,k) / 排列 P(n,k) */
             if (!xargc_need(p, name, na, 2, 2)) return 0;
@@ -667,6 +676,12 @@ static double xterm(ExprParser *p) {
             double f = xunary(p);
             if (f == 0) { xerr(p, L"除数不能为 0"); v = 0; }
             else v /= f;
+            pct = 0;
+        } else if (*p->s == L'(' || iswalpha(*p->s)) {
+            /* 隐式乘法：2(3+4)、2pi、3sqrt(4)、2ans */
+            double f = xunary(p);
+            if (!p->ok) break;
+            v *= f;
             pct = 0;
         } else break;
     }
@@ -1399,7 +1414,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.14"
+#define APP_VERSION L"5.15"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -2590,6 +2605,10 @@ static void bar_geom(int w, int h, BarGeom *g) {
 static int bar_hit_button(const BarGeom *g, int x, int y) {
     if (g->has_copy && x >= g->copy_x && x < g->copy_x + g->copy_w &&
         y >= g->copy_y && y < g->copy_y + g->copy_h) return 2;
+    /* 点结果区也能复制（有可复制结果时） */
+    if (g->has_copy && g->has_res && g->res_w > 0 &&
+        x >= g->res_x && x < g->res_x + g->res_w &&
+        y >= g->res_y && y < g->res_y + g->res_h) return 3;
     return 4;
 }
 
@@ -3642,6 +3661,10 @@ static void bar_paint(HDC dc, int w, int h) {
         RECT hr = { g.copy_x, g.copy_y, g.copy_x + g.copy_w, g.copy_y + g.copy_h };
         fill_round(dc, &hr, g_theme.hover, DP(8), 0, 0);
     }
+    if (g_hover == 3 && g.has_copy && g.has_res) {
+        RECT rr0 = { g.res_x, g.res_y, g.res_x + g.res_w, g.res_y + g.res_h };
+        fill_round(dc, &rr0, g_theme.hover, DP(6), 0, 0);
+    }
 
     HGDIOBJ old = SelectObject(dc, g_font_ui ? g_font_ui : GetStockObject(DEFAULT_GUI_FONT));
 
@@ -3759,7 +3782,8 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         GetClientRect(hwnd, &rc);
         BarGeom g;
         bar_geom(rc.right, rc.bottom, &g);
-        if (g.has_copy && bar_hit_button(&g, x, y) == 2) {
+        int hb = bar_hit_button(&g, x, y);
+        if (g.has_copy && (hb == 2 || hb == 3)) {
             g_last_click_tick = 0;
             g_last_click_hwnd = NULL;
             do_copy();
@@ -3840,8 +3864,9 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             GetClientRect(hwnd, &rc);
             BarGeom g;
             bar_geom(rc.right, rc.bottom, &g);
-            int oncopy = g.has_copy && bar_hit_button(&g, p.x, p.y) == 2;
-            SetCursor(LoadCursorW(NULL, oncopy ? IDC_ARROW : IDC_SIZEALL));
+            int hb2 = bar_hit_button(&g, p.x, p.y);
+            int oncopy = g.has_copy && (hb2 == 2 || hb2 == 3);
+            SetCursor(LoadCursorW(NULL, oncopy ? IDC_HAND : IDC_SIZEALL));
             return TRUE;
         }
         break;
@@ -4141,7 +4166,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.14");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.15");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -4223,6 +4248,10 @@ static void show_menu(void) {
                 }
                 AppendMenuW(hm, MF_STRING, IDM_HIST + i, lab);
             }
+        }
+        if (g_hist_n > 0) {
+            AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(hm, MF_STRING, IDM_HIST_CLEAR, L"\u6e05\u7a7a\u5386\u53f2\u8bb0\u5f55");
         }
         AppendMenuW(m, MF_POPUP, (UINT_PTR)hm, L"\u5386\u53f2\u8bb0\u5f55");
     }
@@ -4311,6 +4340,12 @@ static void show_menu(void) {
     case IDM_CHECK_UPD: upd_manual_check(); break;
     case IDM_EXIT: PostMessageW(owner, WM_CLOSE, 0, 0); break;
     default:
+        if (cmd == IDM_HIST_CLEAR) {
+            g_hist_n = 0;
+            g_hist_idx = -1;
+            hist_save();
+            break;
+        }
         if (cmd >= IDM_HIST && cmd < IDM_HIST + HIST_MAX && cmd - IDM_HIST < g_hist_n) {
             hist_pick(cmd - IDM_HIST);
             break;

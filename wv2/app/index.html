@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.14</title>
+<title>Excel 计算器 v5.15</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -345,6 +345,9 @@
   .hp-flows { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
   .hp-shot { margin-top: 2px; }
   .hp-shot img { display: block; width: 100%; border: 1px solid var(--uc-line); border-radius: 7px; }
+  .hp-shot img.d { display: none; }
+  html[data-theme="dark"] .hp-shot img.l { display: none; }
+  html[data-theme="dark"] .hp-shot img.d { display: block; }
   .hp-dict { margin-top: 8px; padding-top: 7px; border-top: 1px dashed var(--uc-line); }
   .hp-dict .cap { font-size: 11px; color: var(--uc-muted); margin-bottom: 4px; }
   .hp-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }
@@ -363,7 +366,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.14">表格</span>
+  <span id="title" title="Excel 计算器 v5.15">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -3215,7 +3218,15 @@
         '<div id="helpBody"></div>' +
       '</div>';
     document.body.appendChild(helpOv);
-    var helpTab = 0, helpCat = 0;
+    var helpTab = 0, helpCat = 0, HELP_MEM = 'ec_help_tc';
+    try {
+      var hm0 = JSON.parse(localStorage.getItem(HELP_MEM) || 'null');
+      if (hm0 && typeof hm0.t === 'number') helpTab = Math.max(0, Math.min(2, hm0.t | 0));
+      if (hm0 && typeof hm0.c === 'number') helpCat = hm0.c | 0;
+    } catch (e0) {}
+    function helpRemember() {
+      try { localStorage.setItem(HELP_MEM, JSON.stringify({ t: helpTab, c: helpCat })); } catch (e1) {}
+    }
     function helpEsc(s) {
       return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
@@ -3270,19 +3281,21 @@
           '<div class="hp-rule"><span class="hp-tok">数值或算式</span><span class="hp-tok key">to</span><span class="hp-tok">目标单位</span></div>' +
           '<div class="hp-eq">不分大小写 · 只换同类 · <code>to</code> 也能写 <code>-&gt;</code> <code>→</code></div>' +
           (flows ? '<div class="hp-flows">' + flows + '</div>' : '') +
-          '<div class="hp-shot"><img src="help/uc_step.jpg" alt="单位换算弹窗（操作示意）"><div class="hp-scap"><b>1</b>选类别、填数值和单位 <b>2</b>看结果、填回单元格 <b>3</b>标题栏右上角「写法说明」就是本页（图为操作示意）</div></div>' +
+          '<div class="hp-shot"><img class="l" src="help/uc_step.jpg" alt="单位换算弹窗（操作示意）"><img class="d" src="help/uc_step_dark.jpg" alt="单位换算弹窗（操作示意）"><div class="hp-scap"><b>1</b>选类别、填数值和单位 <b>2</b>看结果、填回单元格 <b>3</b>标题栏右上角「写法说明」就是本页（图为操作示意）</div></div>' +
           '<div class="hp-dict"><div class="cap">当前单位词典（unitconv.json，点类别看单位）</div><div class="hp-tabs">' + tabs + '</div><div class="hp-units">' + chips + '</div></div>';
       } else {
         html +=
           '<div class="hp-keys">' +
             '<div class="hp-key"><kbd>Enter</kbd>出结果并复制</div>' +
             '<div class="hp-key"><kbd>Esc</kbd>清空输入（空时再按收起）</div>' +
-            '<div class="hp-key"><kbd>↑</kbd><kbd>↓</kbd>翻历史（20 条）</div>' +
+            '<div class="hp-key"><kbd>↑</kbd><kbd>↓</kbd>翻历史（50 条）</div>' +
+            '<div class="hp-key"><kbd>点结果</kbd>或「复制」即复制</div>' +
             '<div class="hp-key"><kbd>+5</kbd><kbd>*2</kbd>接着上次结果算</div>' +
             '<div class="hp-key"><kbd>ans</kbd>代表上次结果</div>' +
             '<div class="hp-key"><kbd>1,234.56</kbd>千分位直接粘</div>' +
             '<div class="hp-key"><kbd>F1</kbd>打开本页</div>' +
             '<div class="hp-key"><kbd>右键</kbd>历史记录 / 设置 / 帮助</div>' +
+            '<div class="hp-key"><kbd>双击</kbd>底栏开合表格</div>' +
           '</div>' +
           '<div class="hp-note">出错时红字提示原因，上次正确结果仍保留（复制、ans 可用）；<b>空输入按 Enter</b> 会把上次结果填回输入框。</div>';
       }
@@ -3292,9 +3305,9 @@
       var el = e.target, b = el && el.closest ? el : null;
       if (!b) return;
       var mt = b.closest('.hp-mtab');
-      if (mt) { helpTab = parseInt(mt.getAttribute('data-mtab'), 10) || 0; renderHelp(); return; }
+      if (mt) { helpTab = parseInt(mt.getAttribute('data-mtab'), 10) || 0; helpRemember(); renderHelp(); return; }
       var ct = b.closest('.hp-tab');
-      if (ct && ct.getAttribute('data-cat') != null) { helpCat = parseInt(ct.getAttribute('data-cat'), 10) || 0; renderHelp(); return; }
+      if (ct && ct.getAttribute('data-cat') != null) { helpCat = parseInt(ct.getAttribute('data-cat'), 10) || 0; helpRemember(); renderHelp(); return; }
     });
     function helpClose() { helpOv.classList.remove('on'); }
     function helpOpen() {
