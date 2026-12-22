@@ -443,6 +443,7 @@ static void xerr(ExprParser *p, const wchar_t *msg) {
 static void xskip(ExprParser *p) { while (*p->s == L' ' || *p->s == L'\t') p->s++; }
 
 static double xexpr(ExprParser *p);
+static int uc_hint_unit(const wchar_t *nm);   /* 单位换算区提供：这个名字是不是词典里的单位 */
 static double xunary(ExprParser *p);
 static double xpower(ExprParser *p);
 
@@ -500,6 +501,20 @@ static double xprimary(ExprParser *p) {
                 q++;
             }
         }
+        /* 科学计数法：1e3、2.5e-3、1.2E+6；只有 e/E 后面确实跟数字（可带符号）才当指数，好让 2e 仍是 2×e */
+        if (*q == L'e' || *q == L'E') {
+            const wchar_t *ee = q + 1;
+            if (*ee == L'+' || *ee == L'-') ee++;
+            if (iswdigit((wint_t)*ee)) {
+                if (nb < 78) numbuf[nb++] = L'e';
+                q++;
+                if (*q == L'+' || *q == L'-') { if (nb < 78) numbuf[nb++] = *q; q++; }
+                while (iswdigit((wint_t)*q)) {
+                    if (nb < 78) numbuf[nb++] = *q;
+                    q++;
+                }
+            }
+        }
         numbuf[nb] = 0;
         wchar_t *end = NULL;
         double v = wcstod(numbuf, &end);
@@ -523,8 +538,11 @@ static double xprimary(ExprParser *p) {
         }
         xskip(p);
         if (*p->s != L'(') {
-            wchar_t msg[64];
-            swprintf(msg, 64, L"未知名称「%ls」", name);
+            wchar_t msg[128];
+            if (uc_hint_unit(name))
+                swprintf(msg, 128, L"未知名称「%ls」（要换算请写：10 %ls to mm）", name, name);
+            else
+                swprintf(msg, 64, L"未知名称「%ls」", name);
             xerr(p, msg);
             return 0;
         }
@@ -550,9 +568,12 @@ static double xprimary(ExprParser *p) {
         if (!wcscmp(name, L"sind")) { if (!xargc_need(p, L"sind", na, 1, 1)) return 0; return sin(a[0] * 3.14159265358979323846 / 180.0); }
         if (!wcscmp(name, L"cosd")) { if (!xargc_need(p, L"cosd", na, 1, 1)) return 0; return cos(a[0] * 3.14159265358979323846 / 180.0); }
         if (!wcscmp(name, L"tand")) { if (!xargc_need(p, L"tand", na, 1, 1)) return 0; return tan(a[0] * 3.14159265358979323846 / 180.0); }
-        if (!wcscmp(name, L"asin")) { if (!xargc_need(p, L"asin", na, 1, 1)) return 0; return asin(a[0]); }
-        if (!wcscmp(name, L"acos")) { if (!xargc_need(p, L"acos", na, 1, 1)) return 0; return acos(a[0]); }
+        if (!wcscmp(name, L"asin")) { if (!xargc_need(p, L"asin", na, 1, 1)) return 0; if (a[0] < -1 || a[0] > 1) { xerr(p, L"asin 的参数须在 -1~1 之间"); return 0; } return asin(a[0]); }
+        if (!wcscmp(name, L"acos")) { if (!xargc_need(p, L"acos", na, 1, 1)) return 0; if (a[0] < -1 || a[0] > 1) { xerr(p, L"acos 的参数须在 -1~1 之间"); return 0; } return acos(a[0]); }
         if (!wcscmp(name, L"atan")) { if (!xargc_need(p, L"atan", na, 1, 1)) return 0; return atan(a[0]); }
+        if (!wcscmp(name, L"asind")) { if (!xargc_need(p, L"asind", na, 1, 1)) return 0; if (a[0] < -1 || a[0] > 1) { xerr(p, L"asind 的参数须在 -1~1 之间"); return 0; } return asin(a[0]) * 180.0 / 3.14159265358979323846; }
+        if (!wcscmp(name, L"acosd")) { if (!xargc_need(p, L"acosd", na, 1, 1)) return 0; if (a[0] < -1 || a[0] > 1) { xerr(p, L"acosd 的参数须在 -1~1 之间"); return 0; } return acos(a[0]) * 180.0 / 3.14159265358979323846; }
+        if (!wcscmp(name, L"atand")) { if (!xargc_need(p, L"atand", na, 1, 1)) return 0; return atan(a[0]) * 180.0 / 3.14159265358979323846; }
         if (!wcscmp(name, L"abs")) { if (!xargc_need(p, L"abs", na, 1, 1)) return 0; return fabs(a[0]); }
         if (!wcscmp(name, L"ln")) { if (!xargc_need(p, L"ln", na, 1, 1)) return 0; if (a[0] <= 0) { xerr(p, L"对数的参数须大于 0"); return 0; } return log(a[0]); }
         if (!wcscmp(name, L"log10")) { if (!xargc_need(p, L"log10", na, 1, 1)) return 0; if (a[0] <= 0) { xerr(p, L"对数的参数须大于 0"); return 0; } return log10(a[0]); }
@@ -1414,7 +1435,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.15"
+#define APP_VERSION L"5.16"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -3340,6 +3361,13 @@ static int uc_try(const wchar_t *in, double *out, wchar_t *outunit, int ocap, wc
     if (err && ecap > 1) { wcsncpy(err, msg, (size_t)ecap - 1); err[ecap - 1] = 0; }
     return -1;
 }
+/* 算式里把单位名单独写成名字（如只写 10 m）时，用来在报错里提示换算写法 */
+static int uc_hint_unit(const wchar_t *nm) {
+    if (!nm || !nm[0]) return 0;
+    uc_load_dict();
+    for (int i = 0; i < g_uc_n; i++) if (uc_ieq(g_uc[i].name, nm)) return 1;
+    return 0;
+}
 /* ==== UNITCONV BAR (END) ==== */
 
 static void uc_load_dict(void) {
@@ -4166,7 +4194,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.15");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.16");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
