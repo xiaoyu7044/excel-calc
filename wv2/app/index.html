@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.10</title>
+<title>Excel 计算器 v5.11</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -281,7 +281,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.10">表格</span>
+  <span id="title" title="Excel 计算器 v5.11">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -584,6 +584,49 @@
     }
     if (on) refitWrapRowsRange(sel.r0, sel.r1);
     return on;
+  }
+
+  /* ---------- 小数位格式：Luckysheet 的 setCellFormat 只改 ct，不重算显示文本 m，界面看着没变。
+   * 普通格改走 setCellValue(r,c,{v,ct})：内部按 ct 重算 m，一格一条撤销记录。
+   * 公式格不能走这条路（对象形式会清掉公式依赖，改引用格时公式不再重算），改成 setCellFormat 写 ct + m。 */
+  function fmtDecText(v, fa) {
+    if (typeof v !== 'number' || !isFinite(v)) return null;
+    if (!fa || fa === 'General') return String(parseFloat(v.toPrecision(15)));
+    var mm = /^0(?:\.(0+))?$/.exec(fa);
+    if (mm) {
+      var d = mm[1] ? mm[1].length : 0;
+      var p = Math.pow(10, d);
+      var n = Math.round((Math.abs(v) + Number.EPSILON) * p) / p;
+      var s = n.toFixed(d);
+      return ((v < 0 && Number(s) !== 0) ? '-' : '') + s;
+    }
+    var em = /^0\.(0+)E\+0+$/.exec(fa);
+    if (em) {
+      var e = Math.abs(v).toExponential(em[1].length).toUpperCase();
+      var pp = e.split('E'), ex = parseInt(pp[1], 10);
+      var es = (ex >= 0 ? '+' : '-') + (Math.abs(ex) < 10 ? '0' : '') + Math.abs(ex);
+      return (v < 0 ? '-' : '') + pp[0] + 'E' + es;
+    }
+    return null;
+  }
+  function applyDecFormat(sel, fa) {
+    var fd = luckysheet.flowdata();
+    for (var rr = sel.r0; rr <= sel.r1; rr++) {
+      for (var cc = sel.c0; cc <= sel.c1; cc++) {
+        var cell = fd[rr] && fd[rr][cc];
+        var hasVal = cell && (cell.v !== undefined && cell.v !== null && cell.v !== '');
+        if (!hasVal) { luckysheet.setCellFormat(rr, cc, 'ct', { fa: fa, t: fa === 'General' ? 'g' : 'n' }); continue; }
+        var isNum = typeof cell.v === 'number';
+        var t = fa === 'General' ? 'g' : (isNum ? 'n' : 's');
+        if (cell.f) {
+          luckysheet.setCellFormat(rr, cc, 'ct', { fa: fa, t: t });
+          var txt = fmtDecText(cell.v, fa);
+          luckysheet.setCellFormat(rr, cc, 'm', txt != null ? txt : (cell.m || ''));
+        } else {
+          luckysheet.setCellValue(rr, cc, { v: cell.v, ct: { fa: fa, t: t } });
+        }
+      }
+    }
   }
 
   function rcSnapshot() {
@@ -995,11 +1038,7 @@
       var sel = rcGetSel();
       if (!sel) { setStatus('请先选中单元格', true); return; }
       try {
-        for (var rr = sel.r0; rr <= sel.r1; rr++) {
-          for (var cc = sel.c0; cc <= sel.c1; cc++) {
-            luckysheet.setCellFormat(rr, cc, 'ct', { fa: fa, t: fa === 'General' ? 'g' : 'n' });
-          }
-        }
+        applyDecFormat(sel, fa);
         save();
         setStatus(fa === 'General' ? '已设为常规格式' : '已设置数字格式：' + fa);
       } catch (err) { setStatus('设置数字格式失败：' + (err && err.message ? err.message : err), true); }
