@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.9</title>
+<title>Excel 计算器 v5.10</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -120,6 +120,8 @@
   .calc-rc-btn.on { background: #1d6bb8; border-color: #1d6bb8; color: #fff; }
   #calc-rc-fmt, #calc-rc-flt { display: flex; gap: 4px; padding: 0 8px 6px; box-sizing: border-box; }
   #calc-rc-flt .calc-rc-btn { flex: 1; }
+  /* 格式行 6 个按钮按内容宽排布（底色/字色/合并/换行/小数/冻结），不再被平分压缩 */
+  #calc-rc-fmt .calc-rc-btn { flex: 1 0 auto; padding: 0 4px; }
   #calc-rc-pal { display: flex; flex-wrap: wrap; gap: 3px; padding: 0 8px 6px; box-sizing: border-box; width: 200px; }
   .calc-rc-sw { width: 20px; height: 20px; padding: 0; border: 1px solid #b8c4d0; border-radius: 3px; cursor: pointer; box-sizing: border-box; }
   .calc-rc-sw:hover { outline: 2px solid #1d6bb8; }
@@ -279,7 +281,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.9">表格</span>
+  <span id="title" title="Excel 计算器 v5.10">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -461,6 +463,129 @@
       return { r0: a.row[0], r1: a.row[1], c0: a.column[0], c1: a.column[1] };
     } catch (e) { return null; }
   }
+
+  /* ---------- v5.10：自动换行（tb='2'）+ 行高随内容自适应 ----------
+   * Luckysheet 用 canvas 画单元格文字：换行后行高不会自己变大，多出来的行会被行高截掉。
+   * 这里按单元格字体/列宽用 canvas 量出折行数（逐字符累加“字宽+2px”，行高 = 字高+2，
+   * 与 Luckysheet 内部量法一致），把该行行高调到刚好放下全部文字。
+   * 注意：Luckysheet 的 setRowHeight 参数是 {行号: 像素} 映射，不是 (row, px)。 */
+  var wrapCtx2d = null;
+  function wrapCtx() {
+    if (!wrapCtx2d) wrapCtx2d = document.createElement('canvas').getContext('2d');
+    return wrapCtx2d;
+  }
+  function wrapFontOf(v, defFs) {
+    var fs = (v && v.fs) ? Math.ceil(v.fs) : Math.ceil(defFs || 10);
+    var ff = (v && v.ff) ? String(v.ff) : '';
+    if (!ff) ff = '"Microsoft YaHei"';
+    else if (ff.charAt(0) !== '"' && ff.charAt(0) !== "'" && /\s/.test(ff)) ff = '"' + ff + '"';
+    return ((v && v.bl == '1') ? 'bold ' : '') + ((v && v.it == '1') ? 'italic ' : '') + fs + 'pt ' +
+      ff + ', "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif';
+  }
+  function wrapLinesOf(text, ctx, maxW) {
+    var parts = String(text == null ? '' : text).split('\n'), lines = 0, i, ch, w, cur;
+    for (var p = 0; p < parts.length; p++) {
+      var s = parts[p]; lines++; cur = 0;
+      for (i = 0; i < s.length; i++) {
+        ch = s.charAt(i);
+        w = ctx.measureText(ch).width + 2;
+        if (cur > 0 && cur + w > maxW) { lines++; cur = 0; }
+        cur += w;
+      }
+    }
+    return Math.max(lines, 1);
+  }
+  // 换行单元格需要的高度；不是换行格或没内容返回 0
+  function wrapNeedHeight(cell, colW, defFs, ctx) {
+    if (!cell || cell.tb !== '2') return 0;
+    var text = (cell.m != null && cell.m !== '') ? String(cell.m) : (cell.v != null ? String(cell.v) : '');
+    if (!text) return 0;
+    ctx.font = wrapFontOf(cell, defFs);
+    var mm = ctx.measureText('田');
+    var lh = Math.ceil(mm.actualBoundingBoxAscent + mm.actualBoundingBoxDescent) + 2;
+    if (!isFinite(lh) || lh < 12) lh = Math.round((parseFloat(ctx.font) || 13) * 1.3);
+    var lines = wrapLinesOf(text, ctx, Math.max(12, colW - 4));
+    return lines * lh + 2;
+  }
+  // 打开文件时（各表还没有 flowdata）：按 celldata + config 把已换行的行调高
+  function autoFitSheetWrap(sheetObj) {
+    var cfg = sheetObj.config || (sheetObj.config = {});
+    if (!cfg.rowlen) cfg.rowlen = {};
+    var defH = sheetObj.defaultRowHeight || 20, defW = sheetObj.defaultColWidth || 73, defFs = sheetObj.defaultFontSize || 10;
+    var need = {};
+    (sheetObj.celldata || []).forEach(function (cd) {
+      var v = cd.v;
+      if (!v || v.tb !== '2' || v.mc) return;
+      var cols = 1, mc = cfg.merge && cfg.merge[cd.r + '_' + cd.c];
+      if (mc && mc.cs > 1) cols = mc.cs;
+      var colW = 0; for (var k = 0; k < cols; k++) colW += (cfg.columnlen && cfg.columnlen[cd.c + k]) || defW;
+      var h = wrapNeedHeight(v, colW, defFs, wrapCtx());
+      if (h > 0 && (!need[cd.r] || h > need[cd.r])) need[cd.r] = h;
+    });
+    Object.keys(need).forEach(function (r) {
+      var cur = cfg.rowlen[r] || defH;
+      if (need[r] > cur) cfg.rowlen[r] = Math.ceil(need[r]);
+    });
+  }
+  // 当前表：把 r0..r1 里换行单元格的行高大到够显示（只增不减，不动用户手动拉高的行）
+  function refitWrapRowsRange(r0, r1) {
+    var sh = luckysheet.getSheet(); if (!sh) return false;
+    var cfg = sh.config || {};
+    var fd = luckysheet.flowdata();
+    var defH = sh.defaultRowHeight || 20, defW = sh.defaultColWidth || 73, defFs = sh.defaultFontSize || 10;
+    var ctx = wrapCtx(), patch = {};
+    for (var r = r0; r <= r1; r++) {
+      var row = fd[r] || [], need = 0;
+      for (var c = 0; c < row.length; c++) {
+        var cell = row[c];
+        if (!cell || cell.mc) continue;
+        var cols = 1, mc = cfg.merge && cfg.merge[r + '_' + c];
+        if (mc && mc.cs > 1) cols = mc.cs;
+        var colW = 0; for (var k = 0; k < cols; k++) colW += (cfg.columnlen && cfg.columnlen[c + k]) || defW;
+        var h = wrapNeedHeight(cell, colW, defFs, ctx);
+        if (h > need) need = h;
+      }
+      var cur = (cfg.rowlen && cfg.rowlen[r]) || defH;
+      if (need > cur) patch[r] = Math.ceil(need);
+    }
+    if (Object.keys(patch).length) luckysheet.setRowHeight(patch);
+    return !!Object.keys(patch).length;
+  }
+  function rcWrapState(sel) {
+    try {
+      var fd = luckysheet.flowdata(), any = false;
+      for (var r = sel.r0; r <= sel.r1; r++) {
+        for (var c = sel.c0; c <= sel.c1; c++) {
+          var cell = fd[r] && fd[r][c];
+          if (!cell) continue;
+          var text = (cell.m != null && cell.m !== '') || (cell.v != null && cell.v !== '');
+          if (!text) continue;
+          any = true;
+          if (cell.tb !== '2') return 'partial';
+        }
+      }
+      return any ? 'all' : 'none';
+    } catch (e) { return 'none'; }
+  }
+  function rcToggleWrap(sel) {
+    var fd = luckysheet.flowdata();
+    var on = rcWrapState(sel) !== 'all';
+    for (var r = sel.r0; r <= sel.r1; r++) {
+      for (var c = sel.c0; c <= sel.c1; c++) {
+        var cell = fd[r] && fd[r][c];
+        if (on) {
+          var text = cell && ((cell.m != null && cell.m !== '') || (cell.v != null && cell.v !== ''));
+          if (!text) continue;   // 空格子不留 tb，免得把空表撑大
+          luckysheet.setCellFormat(r, c, 'tb', '2');
+        } else if (cell && cell.tb === '2') {
+          luckysheet.setCellFormat(r, c, 'tb', '1');
+        }
+      }
+    }
+    if (on) refitWrapRowsRange(sel.r0, sel.r1);
+    return on;
+  }
+
   function rcSnapshot() {
     var sel = rcGetSel();
     if (!sel) return null;
@@ -690,6 +815,8 @@
     var b = document.getElementById('calc-rc-merge');
     var sel = rcGetSel();
     if (b && sel) { var lab = rcIsMerged(sel) ? '取消合并' : '合并'; if (b.textContent !== lab) b.textContent = lab; }
+    var wb = document.getElementById('calc-rc-wrap');
+    if (wb && sel) wb.classList.toggle('on', rcWrapState(sel) === 'all');
     var fr = document.getElementById('calc-rc-flt');
     if (fr) fr.style.display = rcHasFilter() ? 'flex' : 'none';
     // 筛选菜单的「取 消」只是关菜单，改叫「关 闭」，避免被当成取消筛选
@@ -738,6 +865,7 @@
     fmt.innerHTML = '<button type="button" id="calc-rc-bg" class="calc-rc-btn luckysheet-mousedown-cancel">底色</button>' +
                     '<button type="button" id="calc-rc-fc" class="calc-rc-btn luckysheet-mousedown-cancel">字色</button>' +
                     '<button type="button" id="calc-rc-merge" class="calc-rc-btn luckysheet-mousedown-cancel">合并</button>' +
+                    '<button type="button" id="calc-rc-wrap" class="calc-rc-btn luckysheet-mousedown-cancel" title="自动换行：选中单元格的文字折行显示，行高自动加高">换行</button>' +
                     '<button type="button" id="calc-rc-dec" class="calc-rc-btn luckysheet-mousedown-cancel" title="设置小数位数">小数</button>' +
                     '<button type="button" id="calc-rc-frz" class="calc-rc-btn luckysheet-mousedown-cancel" title="冻结首行/首列">冻结</button>';
     menu.insertBefore(fmt, row.nextSibling);
@@ -816,6 +944,16 @@
       else if (b.id === 'calc-rc-fc') setMode('fc');
       else if (b.id === 'calc-rc-dec') setMode('dec');
       else if (b.id === 'calc-rc-frz') setMode('frz');
+      else if (b.id === 'calc-rc-wrap') {
+        var wsel = rcGetSel();
+        if (!wsel) return;
+        try {
+          var won = rcToggleWrap(wsel);
+          save();
+          setStatus(won ? '已开启自动换行，行高已自动调整' : '已取消自动换行');
+        } catch (err) { setStatus('换行设置失败：' + (err && err.message ? err.message : err), true); }
+        setMode(null); menu.style.display = 'none';
+      }
       else if (b.id === 'calc-rc-merge') {
         var sel = rcGetSel();
         if (!sel) return;
@@ -1510,6 +1648,79 @@
     try { return C.write(cfb, { type: 'base64', fileType: 'zip' }); }
     catch (e) { embedFreezeWarn = '冻结窗格未能写入'; return b64; }
   }
+  /* ---------- v5.10：导出时把“自动换行”写回 xlsx（SheetJS 社区版不写单元格样式） ----------
+   * 做法：在 xl/styles.xml 的 cellXfs 里为被换行单元格克隆一份原 xf 并加 <alignment wrapText="1"/>，
+   * 再把 sheetN.xml 里对应 <c> 的 s= 指到新 xf；原 xf 的数字格式等保持不动。 */
+  function embedWrap(b64) {
+    if (!window.luckysheet || !luckysheet.getAllSheets) return b64;
+    var C = window.XLSX && XLSX.CFB;
+    if (!C) return b64;
+    var sheets = luckysheet.getAllSheets() || [];
+    var marks = sheets.map(function (sh) {
+      var m = {};
+      (sh.celldata || []).forEach(function (cd) {
+        var v = cd.v;
+        if (!v || v.tb !== '2' || v.mc) return;
+        var text = (v.m != null && v.m !== '') || (v.v != null && v.v !== '');
+        if (text) m[cd.r + '_' + cd.c] = 1;
+      });
+      return m;
+    });
+    if (!marks.some(function (m) { return Object.keys(m).length; })) return b64;
+    var cfb;
+    try { cfb = C.read(b64, { type: 'base64' }); } catch (e) { return b64; }
+    var styles = cfbText(cfb, 'xl/styles.xml');
+    if (!styles) return b64;
+    var xfsM = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(styles);
+    if (!xfsM) return b64;
+    var xfs = xfsM[1].match(/<xf\b[^>]*\/>|<xf\b[^>]*>[\s\S]*?<\/xf>/g) || [];
+    if (!xfs.length) return b64;
+    var xfMap = {};   // 原 xf 下标 → 新增的换行 xf 下标
+    function wrapXfIndex(srcIdx) {
+      if (xfMap[srcIdx] != null) return xfMap[srcIdx];
+      var x = xfs[srcIdx] || xfs[0];
+      var selfClose = /\/>$/.test(x);
+      var open = x.replace(/\/>$/, '>');
+      open = open.replace(/<alignment\b[^>]*\/>/g, '');
+      open = open.replace(/\bapplyAlignment="[^"]*"/, '');
+      if (!/\bapplyAlignment=/.test(open.split('>')[0])) open = open.replace(/^<xf\b/, '<xf applyAlignment="1"');
+      if (selfClose) x = open + '<alignment wrapText="1"/></xf>';
+      else x = open.replace(/^(<xf\b[^>]*>)/, '$1<alignment wrapText="1"/>');
+      xfs.push(x);
+      xfMap[srcIdx] = xfs.length - 1;
+      return xfMap[srcIdx];
+    }
+    var paths = xlsxSheetPaths(cfb), did = false;
+    for (var i = 0; i < marks.length && i < paths.length; i++) {
+      var mk = marks[i];
+      if (!Object.keys(mk).length) continue;
+      var xml = cfbText(cfb, paths[i]);
+      if (!xml) continue;
+      var changedSheet = false;
+      xml = xml.replace(/<c\b([^>]*?)(\/?)>/g, function (tag, attrs, sc) {
+        var rm = /\br="([A-Z]+)(\d+)"/.exec(attrs);
+        if (!rm) return tag;
+        var col = 0, s = rm[1];
+        for (var k = 0; k < s.length; k++) col = col * 26 + (s.charCodeAt(k) - 64);
+        var row = parseInt(rm[2], 10) - 1;
+        if (!mk[row + '_' + (col - 1)]) return tag;
+        var sm = /\bs="(\d+)"/.exec(attrs);
+        var src = sm ? parseInt(sm[1], 10) : 0;
+        var ni = wrapXfIndex(src);
+        if (sm) attrs = attrs.replace(/\bs="\d+"/, 's="' + ni + '"');
+        else attrs += ' s="' + ni + '"';
+        changedSheet = true;
+        return '<c' + attrs + sc + '>';
+      });
+      if (changedSheet) { cfbPut(cfb, paths[i], xml); did = true; }
+    }
+    if (!did) return b64;
+    var newBlock = '<cellXfs count="' + xfs.length + '">' + xfs.join('') + '</cellXfs>';
+    styles = styles.slice(0, xfsM.index) + newBlock + styles.slice(xfsM.index + xfsM[0].length);
+    cfbPut(cfb, 'xl/styles.xml', styles);
+    try { return C.write(cfb, { type: 'base64', fileType: 'zip' }); }
+    catch (e) { return b64; }
+  }
   function csvField(v) {
     if (v === undefined || v === null) return '';
     var s = String(v);
@@ -1589,6 +1800,8 @@
       catch (eN) { embedNoteWarn = '图片未能写入: ' + (eN && eN.message ? eN.message : eN); }
       try { b64 = embedFreeze(b64); if (embedFreezeWarn) embedNoteWarn = (embedNoteWarn ? embedNoteWarn + '；' : '') + embedFreezeWarn; }
       catch (eF) { embedNoteWarn = (embedNoteWarn ? embedNoteWarn + '；' : '') + '冻结窗格未能写入'; }
+      try { b64 = embedWrap(b64); }
+      catch (eW) { /* 换行标记写不进去不影响导出，下次打开仍可在表内重新设置 */ }
       var host = window.chrome && window.chrome.webview;
       if (host && host.postMessage) {
         setStatus('保存中…');
@@ -1956,6 +2169,8 @@
       truncated: truncated
     };
     if (meta && meta.sheet && meta.sheet.frozen) out.frozen = meta.sheet.frozen;
+    // v5.10：Excel 里“自动换行”的单元格（tb='2'）行高可能不够，打开时按内容把行高补齐
+    try { autoFitSheetWrap(out); } catch (eAW) {}
     return out;
   }
 
