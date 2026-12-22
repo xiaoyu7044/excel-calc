@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.11</title>
+<title>Excel 计算器 v5.12</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -281,7 +281,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.11">表格</span>
+  <span id="title" title="Excel 计算器 v5.12">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -662,6 +662,79 @@
       return rows.length ? rows : null;
     } catch (e) { return null; }
   }
+  /* ---------- v5.12：复制时 Luckysheet 把整段 <table data-type="luckysheet_copy_action_table"> 塞进了剪贴板的
+   * 纯文本（text/plain），粘到别的程序里就是这串 HTML 源码。这里在它的 copy 事件之后改写剪贴板：
+   * text/plain = 制表符分隔的纯文本（只有单元格内容），text/html = 原表格 HTML（保留给 Excel / 本程序粘贴，公式格式不丢）。 ---------- */
+  function tableHtmlToTsv(html) {
+    try {
+      var doc = new DOMParser().parseFromString(html, 'text/html');
+      var trs = doc.querySelectorAll('table tr');
+      if (!trs.length) return '';
+      var grid = [], carry = {};
+      function fillCarry(row, cRef) {
+        var c = cRef.i;
+        while (carry[c]) {
+          var it = carry[c];
+          row[c] = it.text;
+          it.left--;
+          if (it.left <= 0) delete carry[c];
+          c++;
+        }
+        cRef.i = c;
+      }
+      for (var r = 0; r < trs.length; r++) {
+        var row = [];
+        var cRef = { i: 0 };
+        var tds = trs[r].querySelectorAll('td,th');
+        for (var k = 0; k < tds.length; k++) {
+          fillCarry(row, cRef);
+          var td = tds[k];
+          var txt = String(td.textContent || '').replace(/\u00a0/g, ' ').replace(/\r?\n/g, ' ');
+          var rs = parseInt(td.getAttribute('rowspan') || '1', 10) || 1;
+          var cs = parseInt(td.getAttribute('colspan') || '1', 10) || 1;
+          for (var dc = 0; dc < cs; dc++) {
+            fillCarry(row, cRef);
+            row[cRef.i] = dc === 0 ? txt : '';
+            if (rs > 1) carry[cRef.i] = { text: '', left: rs - 1 };
+            cRef.i++;
+          }
+        }
+        fillCarry(row, cRef);
+        grid.push(row);
+      }
+      var out = [];
+      for (var i = 0; i < grid.length; i++) {
+        var line = [];
+        for (var j = 0; j < grid[i].length; j++) line.push(grid[i][j] == null ? '' : String(grid[i][j]));
+        out.push(line.join('\t'));
+      }
+      return out.join('\r\n');
+    } catch (e) { return ''; }
+  }
+  function installPlainCopy() {
+    window.addEventListener('copy', function (e) {
+      try {
+        var cd = e.clipboardData;
+        if (!cd) return;
+        var html = cd.getData('text/html') || '';
+        var txt = cd.getData('text/plain') || '';
+        var tbl = '';
+        // Chromium/WebView2 里 Luckysheet 是建一个临时 input 再 execCommand('Copy')，copy 事件里
+        // clipboardData 还是空的，表格 HTML 在触发事件的 input.value 上
+        var tg = e.target;
+        if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA') && typeof tg.value === 'string' && tg.value.indexOf('luckysheet_copy_action_table') > -1) tbl = tg.value;
+        if (!tbl && html.indexOf('luckysheet_copy_action_table') > -1) tbl = html;
+        if (!tbl && txt.indexOf('luckysheet_copy_action_table') > -1) tbl = txt;
+        if (!tbl) return;   // 不是表格复制（单位换算弹窗、图片批注等）不碰
+        var tsv = tableHtmlToTsv(tbl);
+        if (tsv === '') return;
+        cd.setData('text/plain', tsv);
+        cd.setData('text/html', tbl);
+        e.preventDefault();
+      } catch (err) {}
+    }, false);
+  }
+  installPlainCopy();
   function rcApplyPaste(rows) {
     var sel = rcGetSel();
     if (!sel || !rows || !rows.length) return;
