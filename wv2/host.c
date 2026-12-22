@@ -39,6 +39,8 @@
 #define BAR_H2 42  /* 双行模式：AppBar 兜底/初始窗口逻辑高度（覆盖任务栏时仍贴任务栏条带） */
 #define POP_W 460
 #define POP_H 560
+#define PANEL_MIN_W 380  /* 表格面板最小逻辑宽度（96dpi）：再窄顶栏按钮放不下 */
+#define PANEL_MIN_H 260  /* 表格面板最小逻辑高度 */
 #define IDLE_RELEASE_MS (5 * 60 * 1000)
 #define IDC_BAR_EDIT 101
 
@@ -47,6 +49,7 @@
 #define IDM_EXIT 3004
 #define IDM_CHECK_UPD 3005
 #define IDM_HELP 3006
+#define IDM_EDIT_DICT 3007   /* 编辑单位词典（UnitConvEditor.exe / unitconv.json） */
 /* 设置子菜单：显示行数 / 字号 / 底栏位置 */
 #define IDM_ROWS_1 3101
 #define IDM_ROWS_2 3102
@@ -125,6 +128,11 @@ static int g_overlay = 0;          /* 1 = 顶层置顶窗盖在任务栏条带�
 static int g_appbar_registered = 0;
 static HWND g_taskbar = NULL;       /* 嵌入/覆盖时的任务栏窗口（Shell_TrayWnd） */
 static int g_panel_visible = 0;
+static int g_panel_wl = POP_W, g_panel_hl = POP_H; /* 表格面板逻辑尺寸（96dpi，拖边缘可改，存注册表 PanelW/PanelH） */
+static int g_rz_on = 0, g_rz_flags = 0;            /* 面板缩放拖动：1 左 2 右 4 上 8 下 */
+static POINT g_rz_cur;                             /* 开始拖动时的光标屏幕坐标 */
+static RECT g_rz_rect;                             /* 开始拖动时的面板窗口矩形 */
+static HANDLE g_dict_proc = NULL;                  /* 单位词典编辑器进程（退出后重推词典） */
 static DWORD g_last_hide_tick = 0;
 static DWORD g_copied_tick = 0;
 static UINT g_taskbar_created = 0;
@@ -194,6 +202,8 @@ static void hide_panel(void);
 static void show_menu(void);
 static void show_help(void);
 static void panel_place(void);
+static void panel_resize_msg(const wchar_t *msg);
+static void dict_editor_poll(void);
 static void appbar_dock(HWND hwnd);
 static void bar_open(void);
 static void bar_close(void);
@@ -1435,7 +1445,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.16"
+#define APP_VERSION L"5.17"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -2026,6 +2036,10 @@ static void handle_web_message(const wchar_t *msg) {
     if (!msg) return;
     if (!wcscmp(msg, L"uc-get-dict")) {
         dict_send();
+        return;
+    }
+    if (wcsncmp(msg, L"panel-resize|", 13) == 0) {
+        panel_resize_msg(msg);
         return;
     }
     if (!wcscmp(msg, L"get-theme")) {
@@ -4029,6 +4043,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 theme_refresh();
             }
             if (g_overlay) overlay_update();
+            dict_editor_poll();
             if (g_panel_visible) {
                 if (!g_pinned) {
                     HWND fg = GetForegroundWindow();
@@ -4084,17 +4099,102 @@ static void panel_place(void) {
     if (!g_panel || !g_bar) return;
     RECT br;
     GetWindowRect(g_bar, &br);
-    int pw = DP(POP_W), ph = DP(POP_H);
     HMONITOR mon = MonitorFromWindow(g_bar, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi;
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(mon, &mi);
+    int pw = DP(g_panel_wl), ph = DP(g_panel_hl);
+    int maxw = (mi.rcWork.right - mi.rcWork.left) - DP(8);
+    int maxh = (mi.rcWork.bottom - mi.rcWork.top) - DP(8);
+    if (pw > maxw) pw = maxw;
+    if (ph > maxh) ph = maxh;
     int x = (br.left + br.right) / 2 - pw / 2;
     int y = br.top - ph - DP(8);
     if (y < mi.rcWork.top + DP(4)) y = br.bottom + DP(8);
     if (x < mi.rcWork.left + DP(4)) x = mi.rcWork.left + DP(4);
     if (x + pw > mi.rcWork.right - DP(4)) x = mi.rcWork.right - DP(4) - pw;
     SetWindowPos(g_panel, HWND_TOPMOST, x, y, pw, ph, SWP_NOACTIVATE);
+}
+
+/* ==== PANEL RESIZE (START) ==== */
+/* 由起始窗口矩形 + 光标位移 + 拖动边标志（1 左 2 右 4 上 8 下）算出新窗口矩形；
+   不小于 minw/minh，且不超出 work（显示器工作区）。纯计算，便于探针单测。 */
+static void panel_resize_calc(const RECT *start, int dx, int dy, int flags,
+                              int minw, int minh, const RECT *work, RECT *out) {
+    RECT r = *start;
+    if (flags & 1) { /* 左边 */
+        r.left = start->left + dx;
+        if (r.right - r.left < minw) r.left = r.right - minw;
+        if (r.left < work->left) r.left = work->left;
+    }
+    if (flags & 2) { /* 右边 */
+        r.right = start->right + dx;
+        if (r.right - r.left < minw) r.right = r.left + minw;
+        if (r.right > work->right) r.right = work->right;
+    }
+    if (flags & 4) { /* 上边 */
+        r.top = start->top + dy;
+        if (r.bottom - r.top < minh) r.top = r.bottom - minh;
+        if (r.top < work->top) r.top = work->top;
+    }
+    if (flags & 8) { /* 下边 */
+        r.bottom = start->bottom + dy;
+        if (r.bottom - r.top < minh) r.bottom = r.top + minh;
+        if (r.bottom > work->bottom) r.bottom = work->bottom;
+    }
+    *out = r;
+}
+/* ==== PANEL RESIZE (END) ==== */
+
+/* 页面边缘 5px 拖拽消息：panel-resize|start|flags / move / end
+   光标位置由宿主 GetCursorPos 直接读（物理像素），不依赖页面坐标换算 */
+static void panel_resize_msg(const wchar_t *msg) {
+    const wchar_t *a = msg + 13;
+    if (wcsncmp(a, L"start", 5) == 0) {
+        const wchar_t *p = wcschr(a, L'|');
+        int flags = p ? _wtoi(p + 1) : 0;
+        if (!g_panel || !flags) return;
+        g_rz_flags = flags;
+        GetCursorPos(&g_rz_cur);
+        GetWindowRect(g_panel, &g_rz_rect);
+        g_rz_on = 1;
+        return;
+    }
+    if (wcsncmp(a, L"move", 4) == 0) {
+        if (!g_rz_on || !g_panel) return;
+        POINT pt;
+        GetCursorPos(&pt);
+        RECT r;
+        HMONITOR mon = MonitorFromWindow(g_panel, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi;
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(mon, &mi)) return;
+        panel_resize_calc(&g_rz_rect, pt.x - g_rz_cur.x, pt.y - g_rz_cur.y, g_rz_flags,
+                          DP(PANEL_MIN_W), DP(PANEL_MIN_H), &mi.rcWork, &r);
+        SetWindowPos(g_panel, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_NOACTIVATE);
+        return;
+    }
+    if (wcsncmp(a, L"end", 3) == 0) {
+        if (!g_rz_on || !g_panel) return;
+        g_rz_on = 0;
+        RECT r;
+        GetWindowRect(g_panel, &r);
+        int wl = MulDiv(r.right - r.left, 96, g_dpi);
+        int hl = MulDiv(r.bottom - r.top, 96, g_dpi);
+        if (wl < PANEL_MIN_W) wl = PANEL_MIN_W;
+        if (hl < PANEL_MIN_H) hl = PANEL_MIN_H;
+        g_panel_wl = wl;
+        g_panel_hl = hl;
+        cfg_save_dword(L"PanelW", (DWORD)wl);
+        cfg_save_dword(L"PanelH", (DWORD)hl);
+    }
+}
+
+static void panel_size_load(void) {
+    DWORD w = 0, h = 0;
+    if (reg_read_dword(CFG_KEY, L"PanelW", &w) && w >= PANEL_MIN_W && w <= 4000) g_panel_wl = (int)w;
+    if (reg_read_dword(CFG_KEY, L"PanelH", &h) && h >= PANEL_MIN_H && h <= 4000) g_panel_hl = (int)h;
 }
 
 static void hide_panel(void) {
@@ -4194,7 +4294,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.16");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.17");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -4207,6 +4307,48 @@ static void bar_apply_view(void) {
                      RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
     }
     if (g_panel_visible) panel_place();
+}
+
+/* 编辑单位词典：优先启动同目录的可视化编辑器 UnitConvEditor.exe；
+   没有编辑器就用系统默认程序打开 unitconv.json。编辑器退出后重读词典并推给页面。 */
+static void edit_unit_dict(void) {
+    wchar_t exe[MAX_PATH * 2], editor[MAX_PATH * 2], dict[MAX_PATH * 2];
+    GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
+    wchar_t *sl = wcsrchr(exe, L'\\');
+    if (!sl) return;
+    sl[1] = 0;
+    swprintf(editor, MAX_PATH * 2, L"%lsUnitConvEditor.exe", exe);
+    swprintf(dict, MAX_PATH * 2, L"%lsunitconv.json", exe);
+    if (GetFileAttributesW(editor) != INVALID_FILE_ATTRIBUTES) {
+        SHELLEXECUTEINFOW sei;
+        memset(&sei, 0, sizeof(sei));
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpVerb = L"open";
+        sei.lpFile = editor;
+        sei.lpDirectory = exe;
+        sei.nShow = SW_SHOWNORMAL;
+        if (ShellExecuteExW(&sei) && sei.hProcess) {
+            if (g_dict_proc) CloseHandle(g_dict_proc);
+            g_dict_proc = sei.hProcess;
+            return;
+        }
+    }
+    if (GetFileAttributesW(dict) != INVALID_FILE_ATTRIBUTES) {
+        if ((INT_PTR)ShellExecuteW(NULL, L"open", dict, NULL, exe, SW_SHOWNORMAL) > 32) return;
+    }
+    MessageBoxW(g_panel_visible && g_panel ? g_panel : NULL,
+                L"\u627e\u4e0d\u5230\u5355\u4f4d\u8bcd\u5178 unitconv.json\u3002\n\u8bf7\u786e\u8ba4\u5b83\u4e0e ExcelCalc.exe \u5728\u540c\u4e00\u6587\u4ef6\u5939\u3002",
+                L"Excel \u8ba1\u7b97\u5668", MB_ICONINFORMATION | MB_OK);
+}
+
+static void dict_editor_poll(void) {
+    if (!g_dict_proc) return;
+    if (WaitForSingleObject(g_dict_proc, 0) != WAIT_OBJECT_0) return;
+    CloseHandle(g_dict_proc);
+    g_dict_proc = NULL;
+    uc_load_dict();
+    if (g_panel && g_page_ready) dict_send();
 }
 
 static void show_menu(void) {
@@ -4300,6 +4442,7 @@ static void show_menu(void) {
     AppendMenuW(m, MF_POPUP, (UINT_PTR)rm, L"\u6700\u8fd1\u6253\u5f00");
 
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, IDM_EDIT_DICT, L"\u7f16\u8f91\u5355\u4f4d\u8bcd\u5178\u2026");
     AppendMenuW(m, MF_STRING, IDM_HELP, L"\u4f7f\u7528\u5e2e\u52a9\uff08\u7b97\u5f0f\u4e0e\u5355\u4f4d\uff09");
     AppendMenuW(m, MF_STRING, IDM_CHECK_UPD, L"\u68c0\u67e5\u66f4\u65b0");
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"\u9000\u51fa");
@@ -4313,6 +4456,7 @@ static void show_menu(void) {
     PostMessageW(owner, WM_NULL, 0, 0);
     switch (cmd) {
     case IDM_TOGGLE: toggle_panel(); break;
+    case IDM_EDIT_DICT: edit_unit_dict(); break;
     case IDM_HELP: show_help(); break;
     case IDM_AUTOSTART: autostart_set(!autostart_get()); break;
     case IDM_ROWS_1:
@@ -4489,6 +4633,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
 
     DragAcceptFiles(g_panel, TRUE);
     recent_load();
+    panel_size_load();
     bar_open();
     tray_add();
     upd_auto_check();

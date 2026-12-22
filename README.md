@@ -3,7 +3,7 @@
 Windows 任务栏上的算式条 + 随手可开的表格面板。  
 A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
 
-- 下载 / Download: [ExcelCalc-v5.16.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
+- 下载 / Download: [ExcelCalc-v5.17.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
 - 许可证 / License: [MIT](LICENSE)
 
 ## 功能特性
@@ -35,10 +35,12 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 - 打开 xlsx 时公式自动计算（含 openpyxl 等生成、没有缓存值的公式），首屏即显示结果；不支持的函数显示 #NAME? 并提示
 - Shift + 鼠标滚轮缩放表格（10% 一档，50%–300%）；不按 Shift 时滚轮照常滚动
 - 打开 CSV 自动识别编码：UTF-8（含 BOM）/ GBK（中文 Windows 上 Excel 导出的 CSV）/ UTF-16 LE，中文不再乱码
-- **右键菜单**：撤销 / 重做、复制 / 粘贴、底色 / 字色、合并单元格、小数位（常规 / 0 / 0.0 / 0.00 / 0.000 / 0.0000 / 科学）、冻结窗格（首行 / 首列 / 首行+首列 / 取消）、导出当前工作表为 CSV
+- **右键菜单**：插入行 / 插入列、删除选中行 / 删除选中列、撤销 / 重做、复制 / 粘贴、底色 / 字色、合并单元格、小数位（常规 / 0 / 0.0 / 0.00 / 0.000 / 0.0000 / 科学）、冻结窗格（首行 / 首列 / 首行+首列 / 取消）、导出当前工作表为 CSV
 - **选区统计**：选中区域后在右下角显示求和 / 平均 / 计数 / 最小 / 最大（超过 5 万格不统计）
 - **多工作表**：底部工作表栏常驻，`+` 新增工作表，右键标签可重命名 / 复制 / 删除
 - 公式场景自动把全角符号转半角（字符串字面量内保持原样），普通文本不改写；支持中文输入法组合输入
+- 面板可调整大小：拖四面边缘或四角即可放大/缩小（宽高下限 380×260，不会拖出屏幕），尺寸自动记住
+- 单位词典快捷编辑：底栏右键菜单 →「编辑单位词典…」，直接打开可视化编辑器（没有编辑器则用系统默认程序打开 `unitconv.json`），改完保存退出自动生效
 - 面板隐藏后闲置 5 分钟自动释放 WebView2 内存
 - **可选自动更新**：若构建时通过 `-DAPP_UPDATE_URL=L"https://你的更新源/..."` 或私有文件 `wv2/update_url.local` 注入了更新源，程序会在启动时后台检查最新版（每天最多自动检查一次，手动检查不受限制；托盘气泡提示，点托盘打开面板查看），托盘/底栏右键菜单也有「检查更新」；下载后校验 SHA-256，弹窗同时列出该版本的更新内容，询问「立即更新 / 稍后 / 跳过此版本 / 今天不再提醒」，确认后先把旧版备份到 `backup-prev/` 再替换程序并重启，替换失败自动回滚旧版。只更新程序文件，不动 `unitconv.json`（单位词典）和表格数据。**开源源码不含任何更新服务器地址，默认构建不启用在线更新。**
 
@@ -49,7 +51,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 ## 安装使用
 
-1. 解压发布包 `ExcelCalc-v5.16.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
+1. 解压发布包 `ExcelCalc-v5.17.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
 2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
 3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
 

@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.16</title>
+<title>Excel 计算器 v5.17</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -362,11 +362,22 @@
   .uc-hbtn { margin-left: auto; height: 24px; padding: 0 9px; border-radius: 4px; border: 1px solid var(--uc-line); background: var(--uc-soft); color: var(--uc-muted); font: 11.5px "Microsoft YaHei", "Segoe UI", sans-serif; cursor: default; flex: none; }
   .uc-hbtn:hover { border-color: #9cc6ee; color: var(--uc-num); }
   #ucDlg .uc-head .uc-x { margin-left: 4px; }
+  /* ---------- v5.17：面板边缘拖拽缩放（仅宿主 WebView2 里启用，见 installPanelResize） ---------- */
+  #rsz { position: fixed; inset: 0; pointer-events: none; z-index: 900000; }
+  #rsz i { position: absolute; display: block; pointer-events: auto; touch-action: none; }
+  #rsz .n { left: 10px; right: 10px; top: 0; height: 5px; cursor: ns-resize; }
+  #rsz .s { left: 10px; right: 10px; bottom: 0; height: 5px; cursor: ns-resize; }
+  #rsz .w { top: 10px; bottom: 10px; left: 0; width: 5px; cursor: ew-resize; }
+  #rsz .e { top: 10px; bottom: 10px; right: 0; width: 5px; cursor: ew-resize; }
+  #rsz .nw { left: 0; top: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+  #rsz .ne { right: 0; top: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+  #rsz .sw { left: 0; bottom: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+  #rsz .se { right: 0; bottom: 0; width: 10px; height: 10px; cursor: nwse-resize; }
 </style>
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.16">表格</span>
+  <span id="title" title="Excel 计算器 v5.17">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -1313,7 +1324,7 @@
       cellRightClickConfig: {
         copy: false, copyAs: false, paste: false,
         insertRow: true, insertColumn: true,
-        deleteRow: false, deleteColumn: false, deleteCell: false,
+        deleteRow: true, deleteColumn: true, deleteCell: false,
         hideRow: false, hideColumn: false, rowHeight: false, columnWidth: false,
         clear: false, matrix: false, sort: false,
         filter: true, chart: false, image: false, link: false,
@@ -3627,6 +3638,40 @@
       next = Math.min(3, Math.max(0.5, next));
       if (Math.abs(next - cur) > 0.005) luckysheet.setSheetZoom(next);
     }, { passive: false, capture: true });
+  })();
+
+  /* ---------- v5.17：面板边缘拖拽缩放（发给宿主 panel-resize|start|flags / move / end） ---------- */
+  (function installPanelResize() {
+    var wv = window.chrome && window.chrome.webview;
+    if (!wv || !wv.postMessage) return;
+    var wrap = document.createElement('div');
+    wrap.id = 'rsz';
+    // 位标志：1 左 2 右 4 上 8 下（与宿主 panel_resize_calc 一致）
+    [['n', 4], ['s', 8], ['w', 1], ['e', 2], ['nw', 5], ['ne', 6], ['sw', 9], ['se', 10]].forEach(function (d) {
+      var el = document.createElement('i');
+      el.className = d[0];
+      var flags = d[1];
+      el.addEventListener('pointerdown', function (e) {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        try { el.setPointerCapture(e.pointerId); } catch (_) {}
+        wv.postMessage('panel-resize|start|' + flags);
+        function mv(ev) { ev.preventDefault(); wv.postMessage('panel-resize|move'); }
+        function up(ev) {
+          el.removeEventListener('pointermove', mv);
+          el.removeEventListener('pointerup', up);
+          el.removeEventListener('pointercancel', up);
+          try { el.releasePointerCapture(ev.pointerId); } catch (_) {}
+          wv.postMessage('panel-resize|end');
+        }
+        el.addEventListener('pointermove', mv);
+        el.addEventListener('pointerup', up);
+        el.addEventListener('pointercancel', up);
+      }, true);
+      wrap.appendChild(el);
+    });
+    document.body.appendChild(wrap);
   })();
 
   window.addEventListener('beforeunload', save);
