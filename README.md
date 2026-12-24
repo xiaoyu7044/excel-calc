@@ -3,7 +3,7 @@
 Windows 任务栏上的算式条 + 随手可开的表格面板。  
 A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
 
-- 下载 / Download: [ExcelCalc-v5.20.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
+- 下载 / Download: [ExcelCalc-v5.22.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
 - 许可证 / License: [MIT](LICENSE)
 
 ## 功能特性
@@ -55,7 +55,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 ## 安装使用
 
-1. 解压发布包 `ExcelCalc-v5.20.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
+1. 解压发布包 `ExcelCalc-v5.22.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
 2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
 3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
 

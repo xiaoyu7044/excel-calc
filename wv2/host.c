@@ -209,6 +209,7 @@ static void appbar_dock(HWND hwnd);
 static void ac_update(void);
 static void ac_hide(void);
 static void ac_move(int dir);
+static void ac_scroll(int rows);
 static void ac_accept(void);
 static int ac_visible(void);
 static void bar_open(void);
@@ -1451,7 +1452,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.21"
+#define APP_VERSION L"5.22"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -3340,7 +3341,7 @@ static int uc_conv_ctx(const wchar_t *in, int caret, int *out, int cap, int *src
     for (const wchar_t *q = t; *q; q++) if (*q == L' ' || *q == L'\t') return -1;
     int tl = (int)wcslen(t);
     if (tl > 24) return -1;
-    if (g_uc_n == 0) uc_load_dict();      /* 词典在启动/改词典后已加载，别每次按键都读文件 */
+    uc_load_dict();      /* 文件没变时只比较签名（一次 stat），用户改了词典立刻生效 */
     if (g_uc_n == 0) return -1;
     int si = uc_tail_unit(left, NULL);
     if (si < 0) return -1;
@@ -3452,6 +3453,16 @@ static int uc_hint_unit(const wchar_t *nm) {
 }
 /* ==== UNITCONV BAR (END) ==== */
 
+/* 词典文件签名（大小 + 最后写入时间）。用户在外面改完 unitconv.json（编辑器/记事本/覆盖），
+   下一次按键弹候选或求值时会比对签名自动重读，并把新词典推给表格页，不必重启程序。 */
+static ULONGLONG g_uc_sig = 0;
+static ULONGLONG uc_dict_sig(const wchar_t *path) {
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fa)) return 0;
+    ULONGLONG sig = ((ULONGLONG)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+    sig ^= ((ULONGLONG)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime;
+    return sig ? sig : 1;
+}
 static void uc_load_dict(void) {
     wchar_t exe[MAX_PATH * 2];
     GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
@@ -3459,6 +3470,10 @@ static void uc_load_dict(void) {
     if (sl) sl[1] = 0;
     wchar_t path[MAX_PATH * 2 + 32];
     swprintf(path, MAX_PATH * 2 + 32, L"%lsunitconv.json", exe);
+    ULONGLONG sig = uc_dict_sig(path);
+    if (sig && sig == g_uc_sig && g_uc_n > 0) return;   /* 文件没变，不重复解析 */
+    ULONGLONG prev = g_uc_sig;
+    g_uc_sig = 0;
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) { g_uc_n = 0; g_ucc_n = 0; return; }
@@ -3481,6 +3496,10 @@ static void uc_load_dict(void) {
         free(w);
     } else { g_uc_n = 0; g_ucc_n = 0; }
     free(buf);
+    if (g_uc_n > 0) {
+        g_uc_sig = sig;
+        if (prev && prev != sig && g_panel && g_page_ready) dict_send();  /* 词典换了：同步给表格页 */
+    }
 }
 
 /* 换算结果格式化：plain 用于复制（纯数字），disp 用于显示（带单位） */
@@ -3772,6 +3791,11 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (msg == WM_KEYDOWN && wp == VK_F1) { show_help(); return 0; }
+    if (msg == WM_MOUSEWHEEL && ac_visible()) {   /* 焦点在输入框时滚轮也能滚候选列表 */
+        int d = GET_WHEEL_DELTA_WPARAM(wp);
+        ac_scroll(d > 0 ? -3 : 3);
+        return 0;
+    }
     if (msg == WM_KEYDOWN && (wp == VK_UP || wp == VK_DOWN)) {
         if (ac_visible()) { ac_move(wp == VK_UP ? -1 : 1); return 0; }
         hist_nav(wp == VK_UP ? -1 : 1);
@@ -3824,7 +3848,8 @@ static void fill_round(HDC dc, RECT *r, COLORREF fill, int radius, int border, C
  * 换算语境（"... MPa to " / "... m -> "）改列同类可换算单位，右侧顺手显示换算结果预览（ac_conv_fill）。
  * 候选窗是不抢焦点的 topmost 弹窗（底栏嵌在任务栏里），默认向上弹以免出屏；
  * Tab/点击接受，↑↓ 选择，Esc 关闭（都由 edit_proc 转发）。 */
-#define AC_MAX 8            /* 换算目标候选最多 8 行（应力类 9 个单位去掉源单位正好 8） */
+#define AC_MAX 64           /* 换算目标候选上限（整类单位全列，不再截到 8 条） */
+#define AC_VIS 8            /* 候选窗一次可见 8 行，超出用滚轮 / ↑↓ 滚动 */
 #define AC_CAP 5            /* 函数 / 单位 / 历史候选最多 5 行 */
 #define AC_ROW_H 26
 #define AC_HINT_H 22
@@ -3873,7 +3898,16 @@ static const AcFunc g_ac_funcs[] = {
 };
 
 static AcItem g_ac_items[AC_MAX];
-static int g_ac_n = 0, g_ac_sel = 0;
+static int g_ac_n = 0, g_ac_sel = 0, g_ac_top = 0;   /* g_ac_top = 候选窗首行下标（滚动） */
+static int ac_vis_n(void) { return g_ac_n < AC_VIS ? g_ac_n : AC_VIS; }
+static void ac_sync_top(void) {
+    int vis = ac_vis_n();
+    if (vis <= 0) { g_ac_top = 0; return; }
+    if (g_ac_sel < g_ac_top) g_ac_top = g_ac_sel;
+    if (g_ac_sel >= g_ac_top + vis) g_ac_top = g_ac_sel - vis + 1;
+    if (g_ac_top > g_ac_n - vis) g_ac_top = g_ac_n - vis;
+    if (g_ac_top < 0) g_ac_top = 0;
+}
 static HWND g_ac_wnd = NULL;
 
 static int ac_rowh(void) { return DP(AC_ROW_H); }
@@ -3922,8 +3956,11 @@ static void ac_paint(HDC dc, int w, int h) {
     HFONT fs = CreateFontW(-DP(10), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                            DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei");
-    for (int i = 0; i < g_ac_n; i++) {
-        RECT rr = { DP(1), DP(1) + i * rh, w - DP(1), DP(1) + (i + 1) * rh };
+    int nvis = ac_vis_n(), has_sb = (g_ac_n > nvis);
+    for (int k = 0; k < nvis; k++) {
+        int i = g_ac_top + k;
+        if (i >= g_ac_n) break;
+        RECT rr = { DP(1), DP(1) + k * rh, w - DP(1), DP(1) + (k + 1) * rh };
         if (i == g_ac_sel) {
             HBRUSH sb = CreateSolidBrush(sl);
             FillRect(dc, &rr, sb);
@@ -3940,9 +3977,25 @@ static void ac_paint(HDC dc, int w, int h) {
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
         SelectObject(dc, fs);
         SetTextColor(dc, mu);
-        RECT dr = { w - DP(82), rr.top, w - DP(8), rr.bottom };
+        RECT dr = { w - DP(82), rr.top, w - (has_sb ? DP(13) : DP(8)), rr.bottom };
         DrawTextW(dc, g_ac_items[i].desc, -1, &dr,
                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    /* 超过一屏时右侧画滚动条（轨道 + 按 g_ac_top 比例定位的滑块） */
+    if (has_sb && nvis > 0) {
+        int th = DP(1) + nvis * rh;
+        RECT trk = { w - DP(5), DP(3), w - DP(2), th - DP(1) };
+        HBRUSH tbr = CreateSolidBrush(dark ? RGB(58, 58, 58) : RGB(228, 228, 228));
+        FillRect(dc, &trk, tbr);
+        DeleteObject(tbr);
+        int kh = th - DP(4), thumb = kh * nvis / g_ac_n;
+        if (thumb < DP(14)) thumb = DP(14);
+        int span = g_ac_n - nvis;
+        int ty = DP(3) + (span > 0 ? (kh - thumb) * g_ac_top / span : 0);
+        RECT bar = { w - DP(5), ty, w - DP(2), ty + thumb };
+        HBRUSH bbr = CreateSolidBrush(dark ? RGB(110, 110, 110) : RGB(150, 150, 150));
+        FillRect(dc, &bar, bbr);
+        DeleteObject(bbr);
     }
     /* 底部提示条 + 序号计数 */
     RECT hr = { DP(1), h - hh - DP(1), w - DP(1), h - DP(1) };
@@ -3988,19 +4041,24 @@ static LRESULT CALLBACK ac_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SetCursor(LoadCursorW(NULL, IDC_HAND));
         return TRUE;
     case WM_MOUSEMOVE: {
-        int i = (GET_Y_LPARAM(lp) - DP(1)) / ac_rowh();
-        if (i >= 0 && i < g_ac_n && i != g_ac_sel) {
+        int i = g_ac_top + (GET_Y_LPARAM(lp) - DP(1)) / ac_rowh();
+        if (i >= 0 && i < g_ac_top + ac_vis_n() && i < g_ac_n && i != g_ac_sel) {
             g_ac_sel = i;
             InvalidateRect(h, NULL, FALSE);
         }
         return 0;
     }
     case WM_LBUTTONDOWN: {
-        int i = (GET_Y_LPARAM(lp) - DP(1)) / ac_rowh();
-        if (i >= 0 && i < g_ac_n) {
+        int i = g_ac_top + (GET_Y_LPARAM(lp) - DP(1)) / ac_rowh();
+        if (i >= 0 && i < g_ac_top + ac_vis_n() && i < g_ac_n) {
             g_ac_sel = i;
             ac_accept();
         }
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        int d = GET_WHEEL_DELTA_WPARAM(wp);
+        ac_scroll(d > 0 ? -3 : 3);
         return 0;
     }
     }
@@ -4021,6 +4079,7 @@ static void ac_hide(void) {
     if (g_ac_wnd && IsWindowVisible(g_ac_wnd)) ShowWindow(g_ac_wnd, SW_HIDE);
     g_ac_n = 0;
     g_ac_sel = 0;
+    g_ac_top = 0;
 }
 
 static void ac_place(void) {
@@ -4035,7 +4094,7 @@ static void ac_place(void) {
     if (ew > w) w = ew;
     if (w > DP(320)) w = DP(320);
     if (w < DP(180)) w = DP(180);
-    int hgt = g_ac_n * ac_rowh() + ac_hinth() + DP(2);
+    int hgt = ac_vis_n() * ac_rowh() + ac_hinth() + DP(2);
     MONITORINFO mi;
     memset(&mi, 0, sizeof(mi));
     mi.cbSize = sizeof(mi);
@@ -4062,17 +4121,45 @@ static void ac_show(void) {
 static void ac_move(int dir) {
     if (!ac_visible() || g_ac_n <= 0) return;
     g_ac_sel = (g_ac_sel + dir + g_ac_n) % g_ac_n;
+    ac_sync_top();
+    InvalidateRect(g_ac_wnd, NULL, FALSE);
+}
+
+/* 滚轮滚动候选列表（只滚动，不改选中项；选中项被滚出可视区时跟着夹回边界）。 */
+static void ac_scroll(int rows) {
+    if (!ac_visible() || g_ac_n <= 0) return;
+    int vis = ac_vis_n(), max = g_ac_n - vis;
+    if (max < 0) max = 0;
+    g_ac_top += rows;
+    if (g_ac_top > max) g_ac_top = max;
+    if (g_ac_top < 0) g_ac_top = 0;
+    if (g_ac_sel < g_ac_top) g_ac_sel = g_ac_top;
+    if (g_ac_sel >= g_ac_top + vis) g_ac_sel = g_ac_top + vis - 1;
     InvalidateRect(g_ac_wnd, NULL, FALSE);
 }
 
 static void ac_accept(void) {
     if (!ac_visible() || g_ac_n <= 0 || !g_edit) return;
     AcItem *it = &g_ac_items[g_ac_sel];
-    wchar_t ins[48];
-    wcsncpy(ins, it->ins, 47);
-    ins[47] = 0;
+    wchar_t ins[52];
+    int add_sp = 0;
+    /* 换算目标：输入停在 "to"（或 ->/→）后面没打空格时，接受单位要自动补一个空格，
+       否则会拼成 "MPatoGPa" 认不出换算写法 */
+    if (it->kind == 3 && it->s > 0) {
+        wchar_t cur[512];
+        GetWindowTextW(g_edit, cur, 512);
+        int cl = (int)wcslen(cur);
+        if (it->s <= cl) {
+            wchar_t pc = cur[it->s - 1];
+            if (pc != L' ' && pc != L'\t') add_sp = 1;
+        }
+    }
+    int off = 0;
+    if (add_sp) ins[off++] = L' ';
+    wcsncpy(ins + off, it->ins, 47);
+    ins[off + 47] = 0;
     int nl = (int)wcslen(ins), in_paren = 0;
-    if (nl > 0 && (ins[nl - 1] == L'(' || ins[nl - 1] == 0xFF08) && nl < 47) {
+    if (nl > 0 && (ins[nl - 1] == L'(' || ins[nl - 1] == 0xFF08) && nl < 51) {
         ins[nl] = (ins[nl - 1] == L'(') ? L')' : 0xFF09;   /* 函数名后自动补右括号 */
         ins[nl + 1] = 0;
         nl++;
@@ -4136,6 +4223,7 @@ static int ac_conv_fill(const wchar_t *in, int caret) {
 /* 读取输入框文本，取光标前的词，与函数表 / 单位词典 / 历史匹配并弹窗 */
 static void ac_update(void) {
     if (!g_edit) return;
+    uc_load_dict();      /* 词典被外部更新时在这里自动重读 */
     wchar_t in[512];
     GetWindowTextW(g_edit, in, 512);
     int len = (int)wcslen(in);
@@ -4197,6 +4285,8 @@ static void ac_update(void) {
         }
     }
     }
+    g_ac_sel = 0;
+    g_ac_top = 0;
     if (!g_ac_n) { ac_hide(); return; }
     ac_show();
 }
@@ -4833,7 +4923,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.21");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.22");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
