@@ -1451,7 +1451,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.19"
+#define APP_VERSION L"5.20"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -3470,6 +3470,27 @@ static void compose_expr(const wchar_t *in, wchar_t *out, int cap) {
     }
 }
 
+static int is_open_paren(wchar_t c) { return c == L'(' || c == 0xFF08; }
+static int is_close_paren(wchar_t c) { return c == L')' || c == 0xFF09; }
+
+/* 求值前统一走这里：全角括号归一成半角；左括号没闭合的在末尾补上差额的 ')'
+   （底栏输入 sqrt(9 直接回车 / 预览也能得到结果；多余的右括号不处理，照旧报错） */
+static void finish_expr(const wchar_t *in, wchar_t *out, int cap) {
+    wchar_t tmp[612];
+    compose_expr(in, tmp, 612);
+    int n = (int)wcslen(tmp), depth = 0, w = 0;
+    for (int i = 0; i < n && w < cap - 1; i++) {
+        wchar_t c = tmp[i];
+        if (c == 0xFF08) c = L'(';
+        else if (c == 0xFF09) c = L')';
+        if (c == L'(') depth++;
+        else if (c == L')' && depth > 0) depth--;
+        out[w++] = c;
+    }
+    while (depth > 0 && w < cap - 1) { out[w++] = L')'; depth--; }
+    out[w] = 0;
+}
+
 static void preview_schedule(void) {
     if (g_bar) SetTimer(g_bar, TIMER_PREVIEW, 150, NULL);
 }
@@ -3485,7 +3506,7 @@ static void bar_preview(void) {
         return;
     }
     wchar_t expr[612], err[64];
-    compose_expr(in, expr, 612);
+    finish_expr(in, expr, 612);
     double v;
     if (eval_expression(expr, &v, err, 64)) {
         wchar_t plain[96], grp[128], disp[128];
@@ -3567,7 +3588,7 @@ static void do_eval(void) {
         return;
     }
     wchar_t expr[612], err[64], out[128], plain[96], grp[128];
-    compose_expr(in, expr, 612);
+    finish_expr(in, expr, 612);
     double v;
     if (eval_expression(expr, &v, err, 64)) {
         fmt_num_str(v, plain, 96, 0);
@@ -3624,6 +3645,52 @@ static int dbl_click_hit(HWND h) {
     return 0;
 }
 
+/* ---- 括号自动成对（底栏输入框）：输入 ( 立刻补 )，光标留在中间 ---- */
+static int paren_auto_open(HWND h, wchar_t open) {
+    DWORD sel = (DWORD)SendMessageW(h, EM_GETSEL, 0, 0);
+    int s = LOWORD(sel), e = HIWORD(sel);
+    if (s != e) return 0;                    /* 有选区时走默认替换，不自动补 */
+    wchar_t pair[3];
+    pair[0] = open;
+    pair[1] = (open == L'(') ? L')' : 0xFF09;
+    pair[2] = 0;
+    SendMessageW(h, EM_REPLACESEL, TRUE, (LPARAM)pair);
+    SendMessageW(h, EM_SETSEL, s + 1, s + 1);
+    return 1;
+}
+/* 键入 ) 时若光标后紧邻一个 ) 且前面还有没闭合的 (，就跳过它（不重复插入） */
+static int paren_auto_close(HWND h, wchar_t close) {
+    wchar_t buf[512];
+    DWORD sel = (DWORD)SendMessageW(h, EM_GETSEL, 0, 0);
+    int s = LOWORD(sel), e = HIWORD(sel);
+    if (s != e) return 0;
+    GetWindowTextW(h, buf, 512);
+    int len = (int)wcslen(buf);
+    if (s >= len || !is_close_paren(buf[s])) return 0;
+    int bal = 0;
+    for (int i = 0; i < s; i++) {
+        if (is_open_paren(buf[i])) bal++;
+        else if (is_close_paren(buf[i]) && bal > 0) bal--;
+    }
+    if (bal <= 0) return 0;                  /* 前面没有待闭合的左括号：照常插入 */
+    SendMessageW(h, EM_SETSEL, s + 1, s + 1);
+    return 1;
+}
+/* 退格删掉紧邻的 "(" 且光标后就是 ")" 时成对一起删 */
+static int paren_auto_bs(HWND h) {
+    wchar_t buf[512];
+    DWORD sel = (DWORD)SendMessageW(h, EM_GETSEL, 0, 0);
+    int s = LOWORD(sel), e = HIWORD(sel);
+    if (s != e || s < 1) return 0;
+    GetWindowTextW(h, buf, 512);
+    int len = (int)wcslen(buf);
+    if (s >= len || !is_open_paren(buf[s - 1]) || !is_close_paren(buf[s])) return 0;
+    SendMessageW(h, EM_SETSEL, s - 1, s + 1);
+    SendMessageW(h, EM_REPLACESEL, TRUE, (LPARAM)L"");
+    SendMessageW(h, EM_SETSEL, s - 1, s - 1);
+    return 1;
+}
+
 static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_KEYDOWN && wp == VK_TAB) {
         /* Tab 接受联想候选（底栏里 Tab 本来没有用途）；候选没弹时不拦截 */
@@ -3653,6 +3720,12 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == L'\r' || wp == L'\n' || wp == 27) return 0;
         if (wp == L'=' || wp == 0xFF1D) { do_eval(); return 0; } /* 按 = 直接出结果 */
         if (wp >= 0x20 && wp != 0x7f) g_hist_idx = -1;
+        /* 括号自动成对：输入 ( 补 )；光标后已有 ) 时跳过；退格把空 () 成对删掉 */
+        int ph = 0;
+        if (wp == L'(' || wp == 0xFF08) ph = paren_auto_open(h, (wchar_t)wp);
+        else if (wp == L')' || wp == 0xFF09) ph = paren_auto_close(h, (wchar_t)wp);
+        else if (wp == 8) ph = paren_auto_bs(h);
+        if (ph) { ac_update(); return 0; }
     }
     if (msg == WM_CONTEXTMENU) { show_menu(); return 0; } /* 输入框上右键也弹底栏菜单 */
     if (msg == WM_LBUTTONDBLCLK) {
@@ -3931,9 +4004,19 @@ static void ac_move(int dir) {
 static void ac_accept(void) {
     if (!ac_visible() || g_ac_n <= 0 || !g_edit) return;
     AcItem *it = &g_ac_items[g_ac_sel];
+    wchar_t ins[48];
+    wcsncpy(ins, it->ins, 47);
+    ins[47] = 0;
+    int nl = (int)wcslen(ins), in_paren = 0;
+    if (nl > 0 && (ins[nl - 1] == L'(' || ins[nl - 1] == 0xFF08) && nl < 47) {
+        ins[nl] = (ins[nl - 1] == L'(') ? L')' : 0xFF09;   /* 函数名后自动补右括号 */
+        ins[nl + 1] = 0;
+        nl++;
+        in_paren = 1;
+    }
     SendMessageW(g_edit, EM_SETSEL, it->s, it->e);
-    SendMessageW(g_edit, EM_REPLACESEL, FALSE, (LPARAM)it->ins);
-    int np = it->s + (int)wcslen(it->ins);
+    SendMessageW(g_edit, EM_REPLACESEL, FALSE, (LPARAM)ins);
+    int np = it->s + nl - in_paren;   /* 光标放在括号中间 */
     SendMessageW(g_edit, EM_SETSEL, np, np);
     ac_hide();
     SetFocus(g_edit);
@@ -4637,7 +4720,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.19");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.20");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 

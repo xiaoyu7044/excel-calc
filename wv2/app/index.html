@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.19</title>
+<title>Excel 计算器 v5.20</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -379,7 +379,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.19">表格</span>
+  <span id="title" title="Excel 计算器 v5.20">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -3263,7 +3263,7 @@
           '</div></div>' +
           '<div class="hp-scap"><b>1</b>在底栏输入算式，结果边输边出 <b>2</b>按 Enter 出结果并复制</div>' +
           '<div class="hp-cards" style="margin-top:8px">' + card('sqrt(16)', '4') + card('C(10,3)', '120') + card('(2+3)*1000', '5000') + card('1,234.56*2', '2469.12') + '</div>' +
-          '<div class="hp-note">运算符 <b>+ - * / ^ ( )</b> · 百分号 <b>%</b> · 阶乘 <b>!</b> · 常量 <b>pi e</b> · 科学计数 <b>1e3</b><br>函数 <b>sqrt sin cos tan sind cosd tand asin acos atan asind acosd atand ln log exp abs round mod min max</b><br><b>角度/弧度</b>：sin cos tan 用弧度，sind cosd tand 用角度（<b>sind(30)</b> = 0.5）；asin acos atan 返回弧度，asind acosd atand 返回角度（<b>asind(0.5)</b> = 30）。也可手写 <b>sin(30*pi/180)</b>。</div>';
+          '<div class="hp-note">运算符 <b>+ - * / ^ ( )</b> · 百分号 <b>%</b> · 阶乘 <b>!</b> · 常量 <b>pi e</b> · 科学计数 <b>1e3</b><br>函数 <b>sqrt sin cos tan sind cosd tand asin acos atan asind acosd atand ln log exp abs round mod min max</b><br><b>角度/弧度</b>：sin cos tan 用弧度，sind cosd tand 用角度（<b>sind(30)</b> = 0.5）；asin acos atan 返回弧度，asind acosd atand 返回角度（<b>asind(0.5)</b> = 30）。也可手写 <b>sin(30*pi/180)</b>。<br><b>括号自动补齐</b>：输入 <b>(</b> 自动补上 <b>)</b>，回车时漏写的右括号也会自动补。</div>';
       } else if (helpTab === 1) {
         var tabs = cats.map(function (c, i) {
           return '<button type="button" class="hp-tab' + (i === helpCat ? ' on' : '') + '" data-cat="' + i + '">' + helpEsc(c.name) + '</button>';
@@ -3727,7 +3727,7 @@
             var lp = document.createElement('span');
             lp.setAttribute('dir', 'auto');
             lp.className = 'luckysheet-formula-text-color';
-            lp.textContent = '(';
+            lp.textContent = '()';
             sp.parentNode.insertBefore(lp, sp.nextSibling);
             if (tail) lp.parentNode.insertBefore(document.createTextNode(tail), lp.nextSibling);
             var rr = document.createRange();
@@ -3741,14 +3741,15 @@
       } catch (e0) { ok = false; }
       if (!ok) {
         for (var i = 0; i < tokLen; i++) s.modify('extend', 'backward', 'character');
-        try { ok = document.execCommand('insertText', false, it.name + '('); } catch (e) { ok = false; }
+        try { ok = document.execCommand('insertText', false, it.name + '()'); } catch (e) { ok = false; }
+        if (ok) { try { s.modify('move', 'backward', 'character'); } catch (e3) {} }
         if (!ok) {
           try {
             var r = s.getRangeAt(0);
             r.deleteContents();
-            var tn2 = document.createTextNode(it.name + '(');
+            var tn2 = document.createTextNode(it.name + '()');
             r.insertNode(tn2);
-            r.setStartAfter(tn2); r.collapse(true);
+            r.setStart(tn2, it.name.length + 1); r.collapse(true);
             s.removeAllRanges(); s.addRange(r);
             ed.dispatchEvent(new Event('input', { bubbles: true }));
           } catch (e2) {}
@@ -3847,6 +3848,28 @@
       } else if (k === 'Enter' || k === 'F2') {
         hide();
       }
+    }, true);
+    /* v5.20：函数补全已自动补好右括号，再键入 ) 且光标后就是 ) 时跳过它（不重复插入） */
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== ')' || e.ctrlKey || e.altKey || e.metaKey) return;
+      var ed = editor(); if (!ed) return;
+      var s = window.getSelection(); if (!s || !s.rangeCount) return;
+      var r = s.getRangeAt(0); if (!r.collapsed || !ed.contains(r.startContainer)) return;
+      var pre = document.createRange(); pre.selectNodeContents(ed);
+      try { pre.setEnd(r.startContainer, r.startOffset); } catch (err) { return; }
+      var txt = pre.toString(), post = document.createRange();
+      post.selectNodeContents(ed);
+      try { post.setStart(r.endContainer, r.endOffset); } catch (err) { return; }
+      if (post.toString().charAt(0) !== ')') return;
+      var bal = 0;
+      for (var i = 0; i < txt.length; i++) {
+        var c = txt.charAt(i);
+        if (c === '(' || c === '（') bal++;
+        else if ((c === ')' || c === '）') && bal > 0) bal--;
+      }
+      if (bal <= 0) return;
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      try { s.modify('move', 'forward', 'character'); } catch (err) {}
     }, true);
     document.addEventListener('mousedown', function (e) {
       if (visible() && !box.contains(e.target)) hide();
