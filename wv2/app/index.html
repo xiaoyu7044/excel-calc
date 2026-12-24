@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.18</title>
+<title>Excel 计算器 v5.19</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -29,6 +29,8 @@
     html:not([data-theme]) { --bg: #202020; --fg: #ffffff; --muted: #a0a0a0; --border: #3a3a3a; --hover: #333333; }
   }
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+  /* v5.19：单元格编辑期间藏掉 Luckysheet 自带的函数搜索列表（位置飘在页面左侧、且与我们的候选重复） */
+  body.calc-fn-editing #luckysheet-formula-search-c { display: none !important; }
   #topbar {
     position: absolute; left: 0; top: 0; right: 0; height: 38px; box-sizing: border-box;
     display: flex; align-items: center; padding: 0 10px 0 12px;
@@ -377,7 +379,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.18">表格</span>
+  <span id="title" title="Excel 计算器 v5.19">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -3638,6 +3640,226 @@
       next = Math.min(3, Math.max(0.5, next));
       if (Math.abs(next - cur) > 0.005) luckysheet.setSheetZoom(next);
     }, { passive: false, capture: true });
+  })();
+
+  /* ---------- v5.19：单元格公式联想（输入 = 后，光标前词满 2 个字母弹函数候选） ----------
+   * Luckysheet 没有现成的 autocomplete，这里只挂最内层的 #luckysheet-rich-text-editor，
+   * 用窗口选择 API 取光标前的词，按 luckysheet_function 做前缀匹配；Tab/点击接受、↑↓ 切换、
+   * Esc 只收候选、Enter 仍是提交单元格。输入法组合期间不触发。 */
+  (function installFormulaHint() {
+    var box = null, items = [], rows = [], sel = 0, tokLen = 0;
+    var names = null;
+    function funcNames() {
+      if (names) return names;
+      names = [];
+      var fl = window.luckysheet_function || {};
+      for (var k in fl) { if (Object.prototype.hasOwnProperty.call(fl, k) && /^[A-Za-z][A-Za-z0-9._]*$/.test(k)) names.push(k.toUpperCase()); }
+      names.sort();
+      return names;
+    }
+    function stripHtml(s) {
+      return String(s || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+    function sigOf(name) {
+      var f = (window.luckysheet_function || {})[name], ps = (f && f.p) || [], parts = [];
+      for (var i = 0; i < ps.length; i++) {
+        var p = ps[i], nm = p.name || '…';
+        if (p.repeat && i === ps.length - 1) parts.push('[' + nm + ', …]');
+        else if (!p.require) parts.push('[' + nm + ']');
+        else parts.push(nm);
+      }
+      return name + '(' + parts.join(', ') + ')';
+    }
+    function ensureBox() {
+      if (box) return box;
+      box = document.createElement('div');
+      box.id = 'calc-fn-hint';
+      box.style.cssText = 'position:fixed;z-index:2147483000;display:none;max-width:340px;' +
+        'border:1px solid var(--border,#3a3a3a);border-radius:8px;overflow:hidden;' +
+        'background:var(--bg,#202020);color:var(--fg,#fff);' +
+        'box-shadow:0 8px 22px rgba(0,0,0,.40);font-family:"Microsoft YaHei","Segoe UI",sans-serif;';
+      box.addEventListener('mousedown', function (e) { e.preventDefault(); }); /* 点候选不抢编辑框焦点 */
+      document.body.appendChild(box);
+      return box;
+    }
+    function applySel() {
+      for (var i = 0; i < rows.length; i++) {
+        var on = i === sel;
+        rows[i].style.background = on ? 'var(--hover,#333333)' : 'transparent';
+        rows[i].firstChild.style.background = on ? 'var(--accent,#0078d4)' : 'transparent';
+      }
+    }
+    function hide() {
+      if (box && box.style.display !== 'none') box.style.display = 'none';
+      items = []; rows = []; sel = 0; tokLen = 0;
+    }
+    function visible() { return !!(box && box.style.display !== 'none' && items.length); }
+    function editor() {
+      var ed = document.getElementById('luckysheet-rich-text-editor');
+      return ed && ed.isContentEditable ? ed : null;
+    }
+    function textBefore(el) {
+      var s = window.getSelection();
+      if (!s || !s.rangeCount) return null;
+      var r = s.getRangeAt(0);
+      if (!el.contains(r.startContainer)) return null;
+      var pre = document.createRange();
+      pre.selectNodeContents(el);
+      try { pre.setEnd(r.startContainer, r.startOffset); } catch (e) { return null; }
+      return pre.toString();
+    }
+    function accept() {
+      if (!visible()) { hide(); return; }
+      var ed = editor(), it = items[sel], s = window.getSelection();
+      if (!ed || !it || !s || !s.rangeCount) { hide(); return; }
+      var ok = false;
+      /* 首选：按 Luckysheet 自己的结构原地改（函数名 span + 括号 span，光标放进括号）。
+         这样后续按键时 Luckysheet 重新着色/定位光标不会错位（execCommand 插入会把它的
+         span 结构打散，导致再输入时光标跳回 "(" 前）。 */
+      try {
+        var r0 = s.getRangeAt(0), nd = r0.startContainer;
+        var sp = nd.nodeType === 3 ? nd.parentNode : nd;
+        if (sp && sp.nodeType === 1 && sp.tagName === 'SPAN' && sp.parentNode === ed) {
+          var full = sp.textContent || '', off = nd.nodeType === 3 ? r0.startOffset : 0;
+          if (off >= tokLen) {
+            var head = full.slice(0, off - tokLen), tail = full.slice(off);
+            sp.textContent = head + it.name;
+            var lp = document.createElement('span');
+            lp.setAttribute('dir', 'auto');
+            lp.className = 'luckysheet-formula-text-color';
+            lp.textContent = '(';
+            sp.parentNode.insertBefore(lp, sp.nextSibling);
+            if (tail) lp.parentNode.insertBefore(document.createTextNode(tail), lp.nextSibling);
+            var rr = document.createRange();
+            rr.setStart(lp.firstChild, 1);
+            rr.collapse(true);
+            s.removeAllRanges();
+            s.addRange(rr);
+            ok = true;
+          }
+        }
+      } catch (e0) { ok = false; }
+      if (!ok) {
+        for (var i = 0; i < tokLen; i++) s.modify('extend', 'backward', 'character');
+        try { ok = document.execCommand('insertText', false, it.name + '('); } catch (e) { ok = false; }
+        if (!ok) {
+          try {
+            var r = s.getRangeAt(0);
+            r.deleteContents();
+            var tn2 = document.createTextNode(it.name + '(');
+            r.insertNode(tn2);
+            r.setStartAfter(tn2); r.collapse(true);
+            s.removeAllRanges(); s.addRange(r);
+            ed.dispatchEvent(new Event('input', { bubbles: true }));
+          } catch (e2) {}
+        }
+      }
+      hide();
+    }
+    function update() {
+      var ed = editor();
+      if (!ed) {
+        if (document.body) document.body.classList.remove('calc-fn-editing');
+        hide(); return;
+      }
+      if (document.body) document.body.classList.add('calc-fn-editing');
+      var txt = textBefore(ed);
+      if (txt == null) { hide(); return; }
+      var m = /([A-Za-z][A-Za-z0-9._]*)$/.exec(txt);
+      var isFormula = txt.replace(/^\s+/, '').charAt(0) === '=';
+      if (!m || !isFormula || m[1].length < 2) { hide(); return; }
+      var pre = m[1].toUpperCase(), all = funcNames(), out = [];
+      for (var i = 0; i < all.length; i++) {
+        if (all[i].indexOf(pre) === 0) out.push(all[i]);
+      }
+      if (!out.length) { hide(); return; }
+      /* 短的在前：=SU 先给 SUM，再 SUMIF/SUMIFS/SUBTOTAL… 而不是先 SUBSTITUTE */
+      out.sort(function (a, b) { return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0); });
+      out = out.slice(0, 5);
+      var b = ensureBox(), fl = window.luckysheet_function || {};
+      tokLen = m[1].length;
+      items = out.map(function (nm) {
+        var f = fl[nm] || {};
+        var d = stripHtml(f.d || f.t || '');
+        if (d.length > 12) d = d.slice(0, 11) + '…';
+        var sg = sigOf(nm);
+        if (sg.length > 26) sg = sg.slice(0, 25) + '…)';
+        return { name: nm, sig: sg, desc: d };
+      });
+      sel = 0;
+      b.innerHTML = '';
+      rows = [];
+      items.forEach(function (it, idx) {
+        var row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:8px;height:26px;padding:0 9px;font-size:12px;cursor:pointer;white-space:nowrap;';
+        var mark = document.createElement('span');
+        mark.style.cssText = 'width:2px;height:14px;border-radius:1px;margin-left:-9px;flex:0 0 auto;';
+        var nm = document.createElement('span');
+        nm.textContent = it.sig;
+        nm.style.cssText = 'font-family:Consolas,"Courier New",monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0;';
+        var ds = document.createElement('span');
+        ds.textContent = it.desc;
+        ds.style.cssText = 'margin-left:auto;color:var(--muted,#9a9a9a);font-size:11px;padding-left:8px;flex:0 1 auto;min-width:0;max-width:46%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right;';
+        row.appendChild(mark); row.appendChild(nm); row.appendChild(ds);
+        row.addEventListener('mouseenter', function () { if (sel !== idx) { sel = idx; applySel(); } });
+        row.addEventListener('mousedown', function (e) { e.preventDefault(); sel = idx; accept(); });
+        b.appendChild(row);
+        rows.push(row);
+      });
+      var hint = document.createElement('div');
+      hint.style.cssText = 'display:flex;align-items:center;gap:10px;height:22px;padding:0 9px;font-size:10px;' +
+        'color:var(--muted,#8e8e8e);background:var(--hover,#2a2a2a);border-top:1px solid var(--border,#3a3a3a);';
+      hint.appendChild(document.createTextNode('↑↓ 选择   Tab 接受   Esc 关闭'));
+      var cnt = document.createElement('span');
+      cnt.textContent = '1/' + items.length;
+      cnt.style.cssText = 'margin-left:auto;';
+      hint.appendChild(cnt);
+      b.appendChild(hint);
+      applySel();
+      /* 定位：贴着单元格编辑框下沿，放不下就翻到上方，左右夹在视口内 */
+      var r = ed.getBoundingClientRect();
+      b.style.display = 'block';
+      var w = Math.min(Math.max(Math.round(r.width) + 80, 300), 400);
+      b.style.width = w + 'px';
+      var h = b.offsetHeight;
+      var left = Math.min(Math.max(r.left, 4), Math.max(4, window.innerWidth - w - 4));
+      var top = r.bottom + 2;
+      if (top + h > window.innerHeight - 4) top = Math.max(4, r.top - h - 2);
+      b.style.left = left + 'px';
+      b.style.top = top + 'px';
+    }
+    document.addEventListener('input', function (e) {
+      if (e.target && e.target.id === 'luckysheet-rich-text-editor') update();
+    }, true);
+    document.addEventListener('keydown', function (e) {
+      if (!visible()) return;
+      var k = e.key;
+      if (k === 'ArrowDown' || k === 'ArrowUp') {
+        sel = (sel + (k === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        applySel();
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      } else if (k === 'Tab') {
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+        accept();
+      } else if (k === 'Escape') {
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+        hide();
+      } else if (k === 'Enter' || k === 'F2') {
+        hide();
+      }
+    }, true);
+    document.addEventListener('mousedown', function (e) {
+      if (visible() && !box.contains(e.target)) hide();
+    }, true);
+    document.addEventListener('focusout', function (e) {
+      if (!e.target || e.target.id !== 'luckysheet-rich-text-editor') return;
+      /* 单元格编辑结束（Luckysheet 移除编辑器）后恢复它自带的搜索列表 */
+      setTimeout(function () {
+        if (!editor() && document.body) document.body.classList.remove('calc-fn-editing');
+      }, 60);
+    }, true);
+    window.addEventListener('resize', hide);
+    window.addEventListener('wheel', function () { if (visible()) hide(); }, true);
   })();
 
   /* ---------- v5.17：面板边缘拖拽缩放（发给宿主 panel-resize|start|flags / move / end） ---------- */

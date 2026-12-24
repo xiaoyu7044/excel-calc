@@ -3,7 +3,7 @@
 Windows 任务栏上的算式条 + 随手可开的表格面板。  
 A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
 
-- 下载 / Download: [ExcelCalc-v5.18.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
+- 下载 / Download: [ExcelCalc-v5.19.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
 - 许可证 / License: [MIT](LICENSE)
 
 ## 功能特性
@@ -17,7 +17,8 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 - 支持 `+ - * / % ^ ( )`、`sqrt sin cos tan sind cosd tand asin acos atan abs ln log log10 exp floor ceil round mod pow min max`、`pi`、`e`；`sin/cos/tan` 用弧度，`sind/cosd/tand` 用角度（`sind(30)` = 0.5）；`asin/acos/atan` 返回弧度，`asind/acosd/atand` 返回角度。多参数函数如 `min(3,1,2)`、`round(x,2)`、`log(8,2)`，另有阶乘 `5!`、组合 `C(n,k)`、排列 `P(n,k)` 和上次结果 `ans`（如 `ans*2`）
 - 百分比按计算器语义：`200*15%` = 30、`200+10%` = 220、`200-10%` = 180、`10%` = 0.1；取模用 `mod(a,b)`
 - 连算：出结果后直接输入 `+5` / `*2` / `/3` 会接着上次结果算；输入框为空按回车把上次结果填回
-- 计算历史：输入框 ↑/↓ 翻看上次算过的算式，或右键菜单「历史记录」点选填回（保存最近 20 条，重启保留）
+- 计算历史：输入框 ↑/↓ 翻看上次算过的算式，或右键菜单「历史记录」点选填回（保存最近 50 条，重启保留）
+- 输入联想：输入函数/单位/算式到第 2 个字母时弹出候选（函数带参数签名和中文说明、单位带分类、历史算式），↑↓ 选择、Tab 或鼠标点击接受、Esc 收起；接受函数自动补 `(` 并把光标放进括号
 - 结果区放得下时带算式回显（`200*15% = 30`），放不下只显示结果；出错时结果文字变为红色；设置里可选结果有效位（10 / 12 / 15 位）和千分位分隔
 - 内联单位换算：`10 m to mm`、`5 in to mm`、`100 °C to °F`、`1 kip to kN`（也认 `->` 和 `→`），复用 `unitconv.json` 单位词典
 - 兼容中文输入法打出的全角符号：`× ÷ ％ ＾` 与全角括号/数字/小数点自动按半角算式计算
@@ -36,6 +37,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 - Shift + 鼠标滚轮缩放表格（10% 一档，50%–300%）；不按 Shift 时滚轮照常滚动
 - 打开 CSV 自动识别编码：UTF-8（含 BOM）/ GBK（中文 Windows 上 Excel 导出的 CSV）/ UTF-16 LE，中文不再乱码
 - **右键菜单**：插入行 / 插入列、删除选中行 / 删除选中列、撤销 / 重做、复制 / 粘贴、底色 / 字色、合并单元格、小数位（常规 / 0 / 0.0 / 0.00 / 0.000 / 0.0000 / 科学）、冻结窗格（首行 / 首列 / 首行+首列 / 取消）、导出当前工作表为 CSV
+- **函数联想**：单元格里输入 `=` 后打到第 2 个字母即弹候选（`=SU` → SUM / SUMIF / SUMIFS / SUM…，带参数签名和中文说明），Tab 或点击接受、Enter 仍提交单元格
 - **选区统计**：选中区域后在右下角显示求和 / 平均 / 计数 / 最小 / 最大（超过 5 万格不统计）
 - **多工作表**：底部工作表栏常驻，`+` 新增工作表，右键标签可重命名 / 复制 / 删除
 - 公式场景自动把全角符号转半角（字符串字面量内保持原样），普通文本不改写；支持中文输入法组合输入
@@ -51,7 +53,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 ## 安装使用
 
-1. 解压发布包 `ExcelCalc-v5.18.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
+1. 解压发布包 `ExcelCalc-v5.19.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
 2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
 3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
 

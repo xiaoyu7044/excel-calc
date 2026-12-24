@@ -205,6 +205,12 @@ static void panel_place(void);
 static void panel_resize_msg(const wchar_t *msg);
 static void dict_editor_poll(void);
 static void appbar_dock(HWND hwnd);
+/* 底栏输入联想（候选窗 + 匹配），实现在 fill_round 之后 */
+static void ac_update(void);
+static void ac_hide(void);
+static void ac_move(int dir);
+static void ac_accept(void);
+static int ac_visible(void);
 static void bar_open(void);
 static void bar_close(void);
 static void bar_attach(void);
@@ -1445,7 +1451,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.18"
+#define APP_VERSION L"5.19"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -3540,6 +3546,7 @@ static void hist_pick(int i) {
 
 static void do_eval(void) {
     if (!g_edit) return;
+    ac_hide();            /* 求值/切换时收起联想候选 */
     if (g_bar) KillTimer(g_bar, TIMER_PREVIEW);
     wchar_t in[512];
     GetWindowTextW(g_edit, in, 512);
@@ -3618,8 +3625,13 @@ static int dbl_click_hit(HWND h) {
 }
 
 static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_KEYDOWN && wp == VK_TAB) {
+        /* Tab 接受联想候选（底栏里 Tab 本来没有用途）；候选没弹时不拦截 */
+        if (ac_visible()) { ac_accept(); return 0; }
+    }
     if (msg == WM_KEYDOWN && wp == VK_RETURN) { do_eval(); return 0; }
     if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
+        if (ac_visible()) { ac_hide(); return 0; }   /* 先只收候选窗，不清输入 */
         /* 输入非空先清空输入（结果一并清掉），空了再收起表格面板 */
         if (GetWindowTextLengthW(g_edit) > 0) {
             g_hist_idx = -1;
@@ -3631,7 +3643,12 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (msg == WM_KEYDOWN && wp == VK_F1) { show_help(); return 0; }
-    if (msg == WM_KEYDOWN && (wp == VK_UP || wp == VK_DOWN)) { hist_nav(wp == VK_UP ? -1 : 1); return 0; }
+    if (msg == WM_KEYDOWN && (wp == VK_UP || wp == VK_DOWN)) {
+        if (ac_visible()) { ac_move(wp == VK_UP ? -1 : 1); return 0; }
+        hist_nav(wp == VK_UP ? -1 : 1);
+        return 0;
+    }
+    if (msg == WM_KILLFOCUS) ac_hide();   /* 失焦（点了别处/面板）收起候选窗 */
     if (msg == WM_CHAR) {
         if (wp == L'\r' || wp == L'\n' || wp == 27) return 0;
         if (wp == L'=' || wp == 0xFF1D) { do_eval(); return 0; } /* 按 = 直接出结果 */
@@ -3649,7 +3666,10 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         toggle_panel();
         return 0;
     }
-    return CallWindowProcW(g_edit_old, h, msg, wp, lp);
+    LRESULT ac_r = CallWindowProcW(g_edit_old, h, msg, wp, lp);
+    /* 打字 / 退格 / 删除后按光标前的词刷新联想候选 */
+    if (msg == WM_CHAR && (wp == 8 || wp == 0x7f || wp >= 0x20)) ac_update();
+    return ac_r;
 }
 
 static void fill_round(HDC dc, RECT *r, COLORREF fill, int radius, int border, COLORREF border_color) {
@@ -3663,6 +3683,328 @@ static void fill_round(HDC dc, RECT *r, COLORREF fill, int radius, int border, C
     if (border) DeleteObject(pen);
     DeleteObject(br);
 }
+
+/* ==== AUTOCOMPLETE (START) ==== */
+/* 底栏输入联想：函数表 + 单位词典 + 历史算式，输入到第 2 个字母才弹。
+ * 候选窗是不抢焦点的 topmost 弹窗（底栏嵌在任务栏里），默认向上弹以免出屏；
+ * Tab/点击接受，↑↓ 选择，Esc 关闭（都由 edit_proc 转发）。 */
+#define AC_MAX 5
+#define AC_ROW_H 26
+#define AC_HINT_H 22
+#define AC_POP_W 252
+
+typedef struct {
+    wchar_t ins[44];    /* 接受后插入输入框的文本 */
+    wchar_t sig[44];    /* 候选行主文本：函数签名 / 单位名 / 历史算式 */
+    wchar_t desc[28];   /* 右侧中文说明 */
+    int kind;           /* 0 函数 1 单位 2 历史 */
+    int s, e;           /* 接受时要替换的输入框字符范围 [s,e) */
+} AcItem;
+
+typedef struct { const wchar_t *name, *sig, *desc; } AcFunc;
+/* 顺序即同前缀时的排列顺序（log 先 log(x)，再 log10，再 log(x, b)） */
+static const AcFunc g_ac_funcs[] = {
+    { L"sqrt",  L"sqrt(x)",     L"开平方" },
+    { L"sin",   L"sin(x)",      L"正弦（弧度）" },
+    { L"cos",   L"cos(x)",      L"余弦（弧度）" },
+    { L"tan",   L"tan(x)",      L"正切（弧度）" },
+    { L"sind",  L"sind(x)",     L"正弦（角度）" },
+    { L"cosd",  L"cosd(x)",     L"余弦（角度）" },
+    { L"tand",  L"tand(x)",     L"正切（角度）" },
+    { L"asin",  L"asin(x)",     L"反正弦（弧度）" },
+    { L"acos",  L"acos(x)",     L"反余弦（弧度）" },
+    { L"atan",  L"atan(x)",     L"反正切（弧度）" },
+    { L"asind", L"asind(x)",    L"反正弦（角度）" },
+    { L"acosd", L"acosd(x)",    L"反余弦（角度）" },
+    { L"atand", L"atand(x)",    L"反正切（角度）" },
+    { L"abs",   L"abs(x)",      L"绝对值" },
+    { L"ln",    L"ln(x)",       L"自然对数" },
+    { L"log",   L"log(x)",      L"对数（底 10）" },
+    { L"log10", L"log10(x)",    L"常用对数" },
+    { L"log",   L"log(x, b)",   L"以 b 为底的对数" },
+    { L"exp",   L"exp(x)",      L"e 的 x 次方" },
+    { L"floor", L"floor(x)",    L"向下取整" },
+    { L"ceil",  L"ceil(x)",     L"向上取整" },
+    { L"round", L"round(x)",    L"四舍五入取整" },
+    { L"round", L"round(x, n)", L"四舍五入到 n 位" },
+    { L"mod",   L"mod(a, b)",   L"取余" },
+    { L"pow",   L"pow(a, b)",   L"a 的 b 次方" },
+    { L"min",   L"min(a, …)",   L"最小值" },
+    { L"max",   L"max(a, …)",   L"最大值" },
+    { L"c",     L"C(n, k)",     L"组合数" },
+    { L"p",     L"P(n, k)",     L"排列数" },
+};
+
+static AcItem g_ac_items[AC_MAX];
+static int g_ac_n = 0, g_ac_sel = 0;
+static HWND g_ac_wnd = NULL;
+
+static int ac_rowh(void) { return DP(AC_ROW_H); }
+static int ac_hinth(void) { return DP(AC_HINT_H); }
+
+/* 取词字符：字母 + 单位名里会出现的符号（² ³ · ° µ Ω /），数字与运算符断开 */
+static int ac_is_tok(wchar_t c) {
+    if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z')) return 1;
+    return c == L'\u00b0' || c == L'\u00b2' || c == L'\u00b3' || c == L'\u00b7' ||
+           c == L'\u00b5' || c == L'\u03bc' || c == L'\u03a9' || c == L'/';
+}
+
+static int ac_lower(wchar_t c) {
+    return (c >= L'A' && c <= L'Z') ? (int)(c + 32) : (int)c;
+}
+
+/* 不区分大小写的前缀匹配（tok 可短于 name 也可等于 name） */
+static int ac_pfx(const wchar_t *tok, int tl, const wchar_t *name) {
+    for (int i = 0; i < tl; i++) {
+        if (!name[i]) return 0;
+        if (ac_lower(tok[i]) != ac_lower(name[i])) return 0;
+    }
+    return 1;
+}
+
+static int ac_dup(const wchar_t *s) {
+    for (int i = 0; i < g_ac_n; i++) if (!wcscmp(g_ac_items[i].sig, s)) return 1;
+    return 0;
+}
+
+static void ac_paint(HDC dc, int w, int h) {
+    int dark = g_theme.dark;
+    COLORREF bg = dark ? RGB(44, 44, 44) : RGB(255, 255, 255);
+    COLORREF bd = dark ? RGB(74, 74, 74) : RGB(207, 207, 207);
+    COLORREF fg = dark ? RGB(242, 242, 242) : RGB(26, 26, 26);
+    COLORREF mu = dark ? RGB(154, 154, 154) : RGB(106, 106, 106);
+    COLORREF sl = dark ? RGB(31, 74, 107) : RGB(219, 234, 247);
+    COLORREF mk = dark ? RGB(76, 194, 255) : RGB(0, 120, 212);
+    COLORREF hb = dark ? RGB(35, 35, 35) : RGB(245, 245, 245);
+    RECT rc = { 0, 0, w, h };
+    HBRUSH b = CreateSolidBrush(bg);
+    FillRect(dc, &rc, b);
+    DeleteObject(b);
+    SetBkMode(dc, TRANSPARENT);
+    int rh = ac_rowh(), hh = ac_hinth();
+    HFONT fs = CreateFontW(-DP(10), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                           DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei");
+    for (int i = 0; i < g_ac_n; i++) {
+        RECT rr = { DP(1), DP(1) + i * rh, w - DP(1), DP(1) + (i + 1) * rh };
+        if (i == g_ac_sel) {
+            HBRUSH sb = CreateSolidBrush(sl);
+            FillRect(dc, &rr, sb);
+            DeleteObject(sb);
+            RECT mr = { DP(1), rr.top + DP(3), DP(1) + DP(3), rr.bottom - DP(3) };
+            HBRUSH mb = CreateSolidBrush(mk);
+            FillRect(dc, &mr, mb);
+            DeleteObject(mb);
+        }
+        SelectObject(dc, g_font_ui ? g_font_ui : GetStockObject(DEFAULT_GUI_FONT));
+        SetTextColor(dc, fg);
+        RECT tr = { DP(11), rr.top, w - DP(82), rr.bottom };
+        DrawTextW(dc, g_ac_items[i].sig, -1, &tr,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        SelectObject(dc, fs);
+        SetTextColor(dc, mu);
+        RECT dr = { w - DP(82), rr.top, w - DP(8), rr.bottom };
+        DrawTextW(dc, g_ac_items[i].desc, -1, &dr,
+                  DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    /* 底部提示条 + 序号计数 */
+    RECT hr = { DP(1), h - hh - DP(1), w - DP(1), h - DP(1) };
+    HBRUSH hbr = CreateSolidBrush(hb);
+    FillRect(dc, &hr, hbr);
+    DeleteObject(hbr);
+    RECT ln = { DP(1), hr.top, w - DP(1), hr.top + DP(1) };
+    HBRUSH lbr = CreateSolidBrush(bd);
+    FillRect(dc, &ln, lbr);
+    DeleteObject(lbr);
+    SelectObject(dc, fs);
+    SetTextColor(dc, mu);
+    RECT tr = { DP(10), hr.top, w - DP(44), hr.bottom };
+    DrawTextW(dc, L"↑↓ 选择   Tab 接受   Esc 关闭", -1, &tr,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    wchar_t cnt[16];
+    swprintf(cnt, 16, L"%d/%d", g_ac_sel + 1, g_ac_n);
+    RECT cr = { w - DP(46), hr.top, w - DP(8), hr.bottom };
+    DrawTextW(dc, cnt, -1, &cr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    DeleteObject(fs);
+    HBRUSH fb = CreateSolidBrush(bd);
+    FrameRect(dc, &rc, fb);
+    DeleteObject(fb);
+}
+
+static LRESULT CALLBACK ac_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    (void)wp;
+    switch (msg) {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;            /* 点候选不抢输入框焦点 */
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT rc;
+        GetClientRect(h, &rc);
+        ac_paint(dc, rc.right, rc.bottom);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorW(NULL, IDC_HAND));
+        return TRUE;
+    case WM_MOUSEMOVE: {
+        int i = (GET_Y_LPARAM(lp) - DP(1)) / ac_rowh();
+        if (i >= 0 && i < g_ac_n && i != g_ac_sel) {
+            g_ac_sel = i;
+            InvalidateRect(h, NULL, FALSE);
+        }
+        return 0;
+    }
+    case WM_LBUTTONDOWN: {
+        int i = (GET_Y_LPARAM(lp) - DP(1)) / ac_rowh();
+        if (i >= 0 && i < g_ac_n) {
+            g_ac_sel = i;
+            ac_accept();
+        }
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static HWND ac_ensure(void) {
+    if (g_ac_wnd && IsWindow(g_ac_wnd)) return g_ac_wnd;
+    g_ac_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                               L"ExcelCalcCand", L"", WS_POPUP,
+                               0, 0, 10, 10, NULL, NULL, g_hinst, NULL);
+    return g_ac_wnd;
+}
+
+static int ac_visible(void) { return g_ac_wnd && IsWindowVisible(g_ac_wnd); }
+
+static void ac_hide(void) {
+    if (g_ac_wnd && IsWindowVisible(g_ac_wnd)) ShowWindow(g_ac_wnd, SW_HIDE);
+    g_ac_n = 0;
+    g_ac_sel = 0;
+}
+
+static void ac_place(void) {
+    HWND h = g_ac_wnd;
+    if (!h) return;
+    RECT er = { 0, 0, 0, 0 }, br = { 0, 0, 0, 0 };
+    if (g_edit) GetWindowRect(g_edit, &er);
+    if (g_bar) GetWindowRect(g_bar, &br);
+    else br = er;
+    int w = DP(AC_POP_W);
+    int ew = er.right - er.left;
+    if (ew > w) w = ew;
+    if (w > DP(320)) w = DP(320);
+    if (w < DP(180)) w = DP(180);
+    int hgt = g_ac_n * ac_rowh() + ac_hinth() + DP(2);
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    HMONITOR mon = MonitorFromWindow(g_bar ? g_bar : g_edit, MONITOR_DEFAULTTONEAREST);
+    GetMonitorInfoW(mon, &mi);
+    int x = er.left;
+    if (x + w > mi.rcWork.right) x = mi.rcWork.right - w;
+    if (x < mi.rcWork.left) x = mi.rcWork.left;
+    /* 底栏贴在任务栏里（屏幕底）：候选窗向上弹，不挡输入行也不出屏；上方放不下才向下 */
+    int y = br.top - hgt - DP(4);
+    if (y < mi.rcWork.top) y = br.bottom + DP(4);
+    SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, hgt + 1, DP(10), DP(10));
+    if (rgn) SetWindowRgn(h, rgn, TRUE);
+    ShowWindow(h, SW_SHOWNOACTIVATE);
+    InvalidateRect(h, NULL, TRUE);
+}
+
+static void ac_show(void) {
+    if (!ac_ensure()) return;
+    ac_place();
+}
+
+static void ac_move(int dir) {
+    if (!ac_visible() || g_ac_n <= 0) return;
+    g_ac_sel = (g_ac_sel + dir + g_ac_n) % g_ac_n;
+    InvalidateRect(g_ac_wnd, NULL, FALSE);
+}
+
+static void ac_accept(void) {
+    if (!ac_visible() || g_ac_n <= 0 || !g_edit) return;
+    AcItem *it = &g_ac_items[g_ac_sel];
+    SendMessageW(g_edit, EM_SETSEL, it->s, it->e);
+    SendMessageW(g_edit, EM_REPLACESEL, FALSE, (LPARAM)it->ins);
+    int np = it->s + (int)wcslen(it->ins);
+    SendMessageW(g_edit, EM_SETSEL, np, np);
+    ac_hide();
+    SetFocus(g_edit);
+    preview_schedule();   /* 接受后马上刷新预览（EN_CHANGE 已排 150ms 防抖） */
+}
+
+/* 读取输入框文本，取光标前的词，与函数表 / 单位词典 / 历史匹配并弹窗 */
+static void ac_update(void) {
+    if (!g_edit) return;
+    wchar_t in[512];
+    GetWindowTextW(g_edit, in, 512);
+    int len = (int)wcslen(in);
+    DWORD sel = (DWORD)SendMessageW(g_edit, EM_GETSEL, 0, 0);
+    int caret = (int)HIWORD(sel);
+    if (caret < 0 || caret > len) caret = len;
+    int ts = caret;
+    while (ts > 0 && ac_is_tok(in[ts - 1]) && caret - ts < 40) ts--;
+    while (ts < caret && in[ts] == L'/') ts++;
+    int tl = caret - ts;
+    g_ac_n = 0;
+    g_ac_sel = 0;
+    /* 函数 / 单位：光标前词满 2 个字母才匹配，接受时替换该词 */
+    if (tl >= 2) {
+        for (size_t i = 0; i < sizeof(g_ac_funcs) / sizeof(g_ac_funcs[0]) && g_ac_n < AC_MAX; i++) {
+            if (!ac_pfx(in + ts, tl, g_ac_funcs[i].name)) continue;
+            AcItem *it = &g_ac_items[g_ac_n++];
+            swprintf(it->sig, 44, L"%ls", g_ac_funcs[i].sig);
+            swprintf(it->desc, 28, L"%ls", g_ac_funcs[i].desc);
+            /* 插入文本 = 签名里到 '(' 为止（C(n, k) 保留大写 C） */
+            const wchar_t *p = wcschr(g_ac_funcs[i].sig, L'(');
+            size_t nl = p ? (size_t)(p - g_ac_funcs[i].sig) + 1 : wcslen(g_ac_funcs[i].sig);
+            if (nl > 43) nl = 43;
+            wcsncpy(it->ins, g_ac_funcs[i].sig, nl);
+            it->ins[nl] = 0;
+            it->kind = 0;
+            it->s = ts; it->e = caret;
+        }
+        for (int i = 0; i < g_uc_n && g_ac_n < AC_MAX; i++) {
+            if (!ac_pfx(in + ts, tl, g_uc[i].name)) continue;
+            if (ac_dup(g_uc[i].name)) continue;
+            AcItem *it = &g_ac_items[g_ac_n++];
+            swprintf(it->sig, 44, L"%ls", g_uc[i].name);
+            const wchar_t *cn = (g_uc[i].cat >= 0 && g_uc[i].cat < g_ucc_n) ? g_ucc[g_uc[i].cat].name : L"单位";
+            swprintf(it->desc, 28, L"%ls", cn);
+            swprintf(it->ins, 44, L"%ls", g_uc[i].name);
+            it->kind = 1;
+            it->s = ts; it->e = caret;
+        }
+    }
+    /* 历史：按整段输入做前缀匹配（数字开头的算式也能联想；不区分大小写；完全相同不列），接受时替换整段输入 */
+    if (g_ac_n < AC_MAX && len >= 2) {
+        for (int i = 0; i < g_hist_n && g_ac_n < AC_MAX; i++) {
+            if (!g_hist[i][0]) continue;
+            int ok = 1;
+            for (int k = 0; k < len; k++) {
+                if (!g_hist[i][k] || ac_lower(g_hist[i][k]) != ac_lower(in[k])) { ok = 0; break; }
+            }
+            if (!ok || !g_hist[i][len]) continue;
+            if (ac_dup(g_hist[i])) continue;
+            AcItem *it = &g_ac_items[g_ac_n++];
+            swprintf(it->sig, 44, L"%ls", g_hist[i]);
+            swprintf(it->desc, 28, L"历史");
+            swprintf(it->ins, 44, L"%ls", g_hist[i]);
+            it->kind = 2;
+            it->s = 0; it->e = len;
+        }
+    }
+    if (!g_ac_n) { ac_hide(); return; }
+    ac_show();
+}
+/* ==== AUTOCOMPLETE (END) ==== */
 
 /* 底栏背景：与任务栏实际底色一致的横向渐变（采不到时退回系统主题底色），不再画独立卡片 */
 static void bar_fill_bg(HDC dc, int w, int h) {
@@ -3925,6 +4267,7 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY: {
         /* 底边栏窗口可被销毁重建（explorer 重启会连带销毁子窗口），常驻逻辑在 g_app */
         if (hwnd == g_bar) {
+            ac_hide();
             g_bar = NULL;
             g_edit = NULL;
             g_embedded = 0;
@@ -4294,7 +4637,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.18");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.19");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -4621,6 +4964,13 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     wc.style = CS_DBLCLKS;
     wc.hbrBackground = NULL;
     wc.lpszClassName = L"ExcelCalcPanel";
+    RegisterClassExW(&wc);
+
+    wc.lpfnWndProc = ac_proc;
+    wc.style = 0;
+    wc.hbrBackground = NULL;
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.lpszClassName = L"ExcelCalcCand";
     RegisterClassExW(&wc);
 
     /* 常驻消息窗：不显示、不进任务栏；负责托盘、定时器与任务栏重建 */
