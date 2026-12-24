@@ -1451,7 +1451,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.20"
+#define APP_VERSION L"5.21"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -3277,29 +3277,20 @@ static void trim_range(const wchar_t *s, const wchar_t *e, wchar_t *out, int cap
     out[n] = 0;
 }
 
-/* 1 = 换算成功；0 = 不像换算写法（走算式报错）；-1 = 是换算但失败（err 写明原因） */
-/* 单位换算：<算式> <源单位> [to|->|→] <目标单位>
-   左边先当算式求值（(2+3)*1000 mm to m、1,234 mm to m 都能算），再按单位词典换算。 */
-static int uc_try(const wchar_t *in, double *out, wchar_t *outunit, int ocap, wchar_t *err, int ecap) {
-    if (err && ecap > 0) err[0] = 0;
-    const wchar_t *sep = NULL, *sep2 = NULL;
+/* 找换算分隔符 to / -> / →（第一个）；sep 指向分隔符起点，sep2 指向目标部分起点 */
+static int uc_find_sep(const wchar_t *in, const wchar_t **sep, const wchar_t **sep2) {
     for (const wchar_t *r = in; *r; r++) {
-        if (*r == L'\u2192' || *r == L'\u21d2') { sep = r; sep2 = r + 1; break; }
-        if (r[0] == L'-' && r[1] == L'>') { sep = r; sep2 = r + 2; break; }
+        if (*r == L'\u2192' || *r == L'\u21d2') { *sep = r; *sep2 = r + 1; return 1; }
+        if (r[0] == L'-' && r[1] == L'>') { *sep = r; *sep2 = r + 2; return 1; }
         if ((r[0] == L' ' || r[0] == L'\t') &&
             (r[1] == L't' || r[1] == L'T') && (r[2] == L'o' || r[2] == L'O') &&
-            (r[3] == L' ' || r[3] == L'\t' || r[3] == 0)) { sep = r; sep2 = r[3] ? r + 4 : r + 3; break; }
+            (r[3] == L' ' || r[3] == L'\t' || r[3] == 0)) { *sep = r; *sep2 = r[3] ? r + 4 : r + 3; return 1; }
     }
-    if (!sep) return 0;
-    wchar_t left[256], to[40], from[40], exprpart[256], lerr[64];
-    trim_range(in, sep, left, 256);
-    trim_range(sep2, sep2 + wcslen(sep2), to, 40);
-    if (!left[0] || !to[0]) {
-        if (err && ecap > 1) { wcsncpy(err, L"换算写法：10 m to mm", (size_t)ecap - 1); err[ecap - 1] = 0; }
-        return -1;
-    }
-    uc_load_dict();
-    /* 从 left 末尾认源单位：取词典里最长的、位于 left 末尾且边界成立的单位名 */
+    return 0;
+}
+
+/* 从 left 末尾认源单位：取词典里最长的、位于末尾且边界成立的单位名；返回 g_uc 下标（-1 没找到），*ulen 返回单位名长度 */
+static int uc_tail_unit(const wchar_t *left, size_t *ulen) {
     int fidx = -1;
     size_t llen = wcslen(left), best = 0;
     for (int i = 0; i < g_uc_n; i++) {
@@ -3314,6 +3305,77 @@ static int uc_try(const wchar_t *in, double *out, wchar_t *outunit, int ocap, wc
         best = ul;
         fidx = i;
     }
+    if (ulen) *ulen = best;
+    return fidx;
+}
+
+static int uc_ipfx(const wchar_t *tok, int tl, const wchar_t *name) {
+    for (int i = 0; i < tl; i++) {
+        if (!name[i]) return 0;
+        wchar_t a = tok[i], b = name[i];
+        if (a >= L'A' && a <= L'Z') a += 32;
+        if (b >= L'A' && b <= L'Z') b += 32;
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+/* 换算目标联想：光标前文本是否 "<算式> <源单位> [to|->|→] <目标前缀>"。
+   是则把同类（除源单位外、匹配前缀）的单位下标写进 out（最多 cap 个）并返回个数，
+   *src = 源单位下标，*ts = 目标前缀在 in 中的起始下标；不是换算语境返回 -1。 */
+static int uc_conv_ctx(const wchar_t *in, int caret, int *out, int cap, int *src, int *ts) {
+    if (!in || caret <= 0) return -1;
+    wchar_t pre[512];
+    if (caret > 511) caret = 511;
+    memcpy(pre, in, (size_t)caret * sizeof(wchar_t));
+    pre[caret] = 0;
+    const wchar_t *sep = NULL, *sep2 = NULL;
+    if (!uc_find_sep(pre, &sep, &sep2)) return -1;
+    wchar_t left[256];
+    trim_range(pre, sep, left, 256);
+    if (!left[0]) return -1;
+    /* 目标前缀：分隔符后只跳前导空白；中间再出现空白或过长说明已经写完了 */
+    const wchar_t *t = sep2;
+    while (*t == L' ' || *t == L'\t') t++;
+    for (const wchar_t *q = t; *q; q++) if (*q == L' ' || *q == L'\t') return -1;
+    int tl = (int)wcslen(t);
+    if (tl > 24) return -1;
+    if (g_uc_n == 0) uc_load_dict();      /* 词典在启动/改词典后已加载，别每次按键都读文件 */
+    if (g_uc_n == 0) return -1;
+    int si = uc_tail_unit(left, NULL);
+    if (si < 0) return -1;
+    int cat = g_uc[si].cat;
+    if (cat < 0 || cat >= g_ucc_n) return -1;
+    int n = 0;
+    for (int i = g_ucc[cat].first; i < g_ucc[cat].first + g_ucc[cat].count && i < g_uc_n; i++) {
+        if (i == si) continue;
+        if (tl && !uc_ipfx(t, tl, g_uc[i].name)) continue;
+        if (n < cap) out[n] = i;
+        if (++n >= cap) break;
+    }
+    if (src) *src = si;
+    if (ts) *ts = (int)(t - pre);
+    return n;
+}
+
+/* 1 = 换算成功；0 = 不像换算写法（走算式报错）；-1 = 是换算但失败（err 写明原因） */
+/* 单位换算：<算式> <源单位> [to|->|→] <目标单位>
+   左边先当算式求值（(2+3)*1000 mm to m、1,234 mm to m 都能算），再按单位词典换算。 */
+static int uc_try(const wchar_t *in, double *out, wchar_t *outunit, int ocap, wchar_t *err, int ecap) {
+    if (err && ecap > 0) err[0] = 0;
+    const wchar_t *sep = NULL, *sep2 = NULL;
+    if (!uc_find_sep(in, &sep, &sep2)) return 0;
+    wchar_t left[256], to[40], from[40], exprpart[256], lerr[64];
+    trim_range(in, sep, left, 256);
+    trim_range(sep2, sep2 + wcslen(sep2), to, 40);
+    if (!left[0] || !to[0]) {
+        if (err && ecap > 1) { wcsncpy(err, L"换算写法：10 m to mm", (size_t)ecap - 1); err[ecap - 1] = 0; }
+        return -1;
+    }
+    uc_load_dict();
+    /* 从 left 末尾认源单位：取词典里最长的、位于 left 末尾且边界成立的单位名 */
+    int fidx = uc_tail_unit(left, NULL);
+    size_t llen = wcslen(left), best = (fidx >= 0) ? wcslen(g_uc[fidx].name) : 0;
     if (fidx >= 0) {
         wcsncpy(from, g_uc[fidx].name, 39);
         from[39] = 0;
@@ -3759,9 +3821,11 @@ static void fill_round(HDC dc, RECT *r, COLORREF fill, int radius, int border, C
 
 /* ==== AUTOCOMPLETE (START) ==== */
 /* 底栏输入联想：函数表 + 单位词典 + 历史算式，输入到第 2 个字母才弹。
+ * 换算语境（"... MPa to " / "... m -> "）改列同类可换算单位，右侧顺手显示换算结果预览（ac_conv_fill）。
  * 候选窗是不抢焦点的 topmost 弹窗（底栏嵌在任务栏里），默认向上弹以免出屏；
  * Tab/点击接受，↑↓ 选择，Esc 关闭（都由 edit_proc 转发）。 */
-#define AC_MAX 5
+#define AC_MAX 8            /* 换算目标候选最多 8 行（应力类 9 个单位去掉源单位正好 8） */
+#define AC_CAP 5            /* 函数 / 单位 / 历史候选最多 5 行 */
 #define AC_ROW_H 26
 #define AC_HINT_H 22
 #define AC_POP_W 252
@@ -3769,8 +3833,8 @@ static void fill_round(HDC dc, RECT *r, COLORREF fill, int radius, int border, C
 typedef struct {
     wchar_t ins[44];    /* 接受后插入输入框的文本 */
     wchar_t sig[44];    /* 候选行主文本：函数签名 / 单位名 / 历史算式 */
-    wchar_t desc[28];   /* 右侧中文说明 */
-    int kind;           /* 0 函数 1 单位 2 历史 */
+    wchar_t desc[28];   /* 右侧中文说明（换算目标候选放换算结果预览） */
+    int kind;           /* 0 函数 1 单位 2 历史 3 换算目标 */
     int s, e;           /* 接受时要替换的输入框字符范围 [s,e) */
 } AcItem;
 
@@ -4023,6 +4087,52 @@ static void ac_accept(void) {
     preview_schedule();   /* 接受后马上刷新预览（EN_CHANGE 已排 150ms 防抖） */
 }
 
+/* 换算目标候选：输入 "... <单位> to " 后列出同类可换算单位，右侧顺手显示换算结果预览。
+   不是换算语境返回 -1（调用方继续做函数 / 单位 / 历史联想）。 */
+static int ac_conv_fill(const wchar_t *in, int caret) {
+    int idx[AC_MAX], si = -1, ts = 0;
+    int n = uc_conv_ctx(in, caret, idx, AC_MAX, &si, &ts);
+    if (n < 0 || si < 0) return -1;
+    /* 左边算式求值，给每行算换算结果 */
+    double v = 0;
+    int hasv = 0;
+    wchar_t pre[512], left[256], expr[256], lerr[64];
+    if (caret > 511) caret = 511;
+    memcpy(pre, in, (size_t)caret * sizeof(wchar_t));
+    pre[caret] = 0;
+    const wchar_t *sep = NULL, *sep2 = NULL;
+    if (uc_find_sep(pre, &sep, &sep2)) {
+        trim_range(pre, sep, left, 256);
+        size_t ul = wcslen(g_uc[si].name), ll = wcslen(left);
+        if (ll >= ul) {
+            trim_range(left, left + (ll - ul), expr, 256);
+            if (expr[0] && eval_expression(expr, &v, lerr, 64) && isfinite(v)) hasv = 1;
+        }
+    }
+    const wchar_t *cn = (g_uc[si].cat >= 0 && g_uc[si].cat < g_ucc_n) ? g_ucc[g_uc[si].cat].name : L"单位";
+    /* 光标后面还接着同类字（在中间改写目标单位）时，把整段目标词都替换掉 */
+    int e = caret;
+    while (in[e] && ac_is_tok(in[e]) && e - ts < 40) e++;
+    for (int k = 0; k < n && g_ac_n < AC_MAX; k++) {
+        int ui = idx[k];
+        AcItem *it = &g_ac_items[g_ac_n++];
+        swprintf(it->sig, 44, L"%ls", g_uc[ui].name);
+        swprintf(it->desc, 28, L"%ls", cn);
+        if (hasv) {
+            double res = (v * g_uc[si].mul + g_uc[si].add - g_uc[ui].add) / g_uc[ui].mul;
+            if (isfinite(res)) {
+                wchar_t pv[28];
+                swprintf(pv, 28, L"%.6g", res);
+                swprintf(it->desc, 28, L"%ls", pv);
+            }
+        }
+        swprintf(it->ins, 44, L"%ls", g_uc[ui].name);
+        it->kind = 3;
+        it->s = ts; it->e = e;
+    }
+    return n;
+}
+
 /* 读取输入框文本，取光标前的词，与函数表 / 单位词典 / 历史匹配并弹窗 */
 static void ac_update(void) {
     if (!g_edit) return;
@@ -4032,15 +4142,17 @@ static void ac_update(void) {
     DWORD sel = (DWORD)SendMessageW(g_edit, EM_GETSEL, 0, 0);
     int caret = (int)HIWORD(sel);
     if (caret < 0 || caret > len) caret = len;
+    g_ac_n = 0;
+    g_ac_sel = 0;
+    /* 换算语境（"... MPa to " / "... m -> "）：只列同类可换算单位，独占候选列表 */
+    if (ac_conv_fill(in, caret) < 0) {
     int ts = caret;
     while (ts > 0 && ac_is_tok(in[ts - 1]) && caret - ts < 40) ts--;
     while (ts < caret && in[ts] == L'/') ts++;
     int tl = caret - ts;
-    g_ac_n = 0;
-    g_ac_sel = 0;
     /* 函数 / 单位：光标前词满 2 个字母才匹配，接受时替换该词 */
     if (tl >= 2) {
-        for (size_t i = 0; i < sizeof(g_ac_funcs) / sizeof(g_ac_funcs[0]) && g_ac_n < AC_MAX; i++) {
+        for (size_t i = 0; i < sizeof(g_ac_funcs) / sizeof(g_ac_funcs[0]) && g_ac_n < AC_CAP; i++) {
             if (!ac_pfx(in + ts, tl, g_ac_funcs[i].name)) continue;
             AcItem *it = &g_ac_items[g_ac_n++];
             swprintf(it->sig, 44, L"%ls", g_ac_funcs[i].sig);
@@ -4054,7 +4166,7 @@ static void ac_update(void) {
             it->kind = 0;
             it->s = ts; it->e = caret;
         }
-        for (int i = 0; i < g_uc_n && g_ac_n < AC_MAX; i++) {
+        for (int i = 0; i < g_uc_n && g_ac_n < AC_CAP; i++) {
             if (!ac_pfx(in + ts, tl, g_uc[i].name)) continue;
             if (ac_dup(g_uc[i].name)) continue;
             AcItem *it = &g_ac_items[g_ac_n++];
@@ -4067,8 +4179,8 @@ static void ac_update(void) {
         }
     }
     /* 历史：按整段输入做前缀匹配（数字开头的算式也能联想；不区分大小写；完全相同不列），接受时替换整段输入 */
-    if (g_ac_n < AC_MAX && len >= 2) {
-        for (int i = 0; i < g_hist_n && g_ac_n < AC_MAX; i++) {
+    if (g_ac_n < AC_CAP && len >= 2) {
+        for (int i = 0; i < g_hist_n && g_ac_n < AC_CAP; i++) {
             if (!g_hist[i][0]) continue;
             int ok = 1;
             for (int k = 0; k < len; k++) {
@@ -4083,6 +4195,7 @@ static void ac_update(void) {
             it->kind = 2;
             it->s = 0; it->e = len;
         }
+    }
     }
     if (!g_ac_n) { ac_hide(); return; }
     ac_show();
@@ -4720,7 +4833,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.20");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.21");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
