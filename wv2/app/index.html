@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.23</title>
+<title>Excel 计算器 v5.24</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -381,7 +381,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.23">表格</span>
+  <span id="title" title="Excel 计算器 v5.24">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -454,6 +454,24 @@
   }
   window.__setTheme = function (dark, accent) { applyTheme(!!dark, accent); };
   if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) applyTheme(true, null);
+
+  /* 宿主 → 页面的大块数据（打开 Excel）：走 WebMessage 直接送字符串，不再拼成一段 JS 源码交给 ExecuteScript。
+     格式：open|<via_page 0/1>|<文件名>|<base64>。监听在脚本最前面就挂上；__loadWorkbook / __hostOpenPath
+     在后面才定义也没关系——页面脚本跑完（post get-recent）之后宿主才会推这个。 */
+  if (window.chrome && window.chrome.webview && window.chrome.webview.addEventListener) {
+    window.chrome.webview.addEventListener('message', function (ev) {
+      try {
+        var m = ev && ev.data;
+        if (typeof m !== 'string' || m.indexOf('open|') !== 0) return;
+        var a = m.indexOf('|', 5), b = m.indexOf('|', a + 1);
+        if (a < 0 || b < 0) return;
+        var via = m.slice(5, a) === '1';
+        var nm = m.slice(a + 1, b), b64 = m.slice(b + 1);
+        if (via) { if (window.__hostOpenPath) window.__hostOpenPath(nm, b64); }
+        else if (window.__loadWorkbook) window.__loadWorkbook(nm, b64);
+      } catch (e) {}
+    });
+  }
 
   /* ---------- 全角符号规范化（只在公式场景：以 = 或 ＝ 开头） ---------- */
   var FW_MAP = {
@@ -534,6 +552,11 @@
 
   var lastJson = '';
   var quotaWarned = false;
+  var saveDirty = true;      // 有未写进 localStorage 的修改（hook / 自己的改动入口置位）
+  function sheetDirtyMark() { saveDirty = true; }
+  /* 全量存档很贵：getAllSheets() 会深拷贝全部表并按 行×列 重扫生成 celldata，再 JSON.stringify。
+     直接调 save() 的场合（右键菜单操作后、新建/打开后、关闭/隐藏页面时）照旧立即保存；
+     定时自动存档只看 saveDirty（hook 置的脏标记），并每 8 次（2 分钟）强制核对一次兜底。 */
   function save() {
     try {
       if (!window.luckysheet || !luckysheet.getAllSheets) return;
@@ -543,6 +566,7 @@
         lastJson = s;
         quotaWarned = false;
       }
+      saveDirty = false;
     } catch (e) {
       // 本地存档写满（图片批注多）时提示一次，避免静默丢自动保存
       if (!quotaWarned && e && (/quota/i.test(String(e.name)) || /quota/i.test(String(e.message)))) {
@@ -987,6 +1011,7 @@
     } catch (e) {}
     noteRemoveBox(r, c);
     try { luckysheet.refresh(); } catch (e2) {}
+    sheetDirtyMark();
     try { save(); } catch (e3) {}
     setStatus('已删除图片批注');
   }
@@ -1285,10 +1310,17 @@
   }
 
   if (typeof MutationObserver !== 'undefined' && document.body) {
-    new MutationObserver(function () {
+    var moPending = 0;
+    var moFlush = function () {
+      moPending = 0;
       if (!document.getElementById('calc-rc-quick')) installRightClickMenu();
       updateRcMergeLabel();
       noteFixBoxes();
+    };
+    new MutationObserver(function () {
+      // 一次 DOM 变动往往成批到来（渲染、弹菜单、切表）：50ms 内合并成一次，不再每个节点变动都跑 querySelectorAll
+      if (moPending) return;
+      moPending = setTimeout(moFlush, 50);
     }).observe(document.body, { childList: true, subtree: true });
   }
 
@@ -1308,12 +1340,23 @@
   }, true);
 
   function create(data, showSheetBar) {
+    /* 只有旧版存档里带着 ps 图片批注（cell.ps.img）时才需要 500ms 轮询补框；绝大多数表没有，直接跳过 */
+    psPossible = !!(data && data.some(function (sh) {
+      var cd = (sh && sh.celldata) || [];
+      for (var i = 0; i < cd.length; i++) if (cd[i] && cd[i].v && cd[i].v.ps && cd[i].v.ps.img) return true;
+      return false;
+    }));
     luckysheet.create({
       container: 'luckysheet',
       lang: 'zh',
       title: 'Excel 计算器',
       allowEdit: true,
       forceCalculation: true,
+      // 任何改动都会触发 hook（撤销栈变化 → updated；改单元格 → cellUpdated）：只置脏标记，自动存档据此决定要不要全量保存
+      hook: {
+        updated: function () { sheetDirtyMark(); },
+        cellUpdated: function () { sheetDirtyMark(); }
+      },
       showtoolbar: false,       // 计算工具：不要字体/颜色/对齐等格式工具栏
       showinfobar: false,
       showstatisticBar: false,
@@ -1565,20 +1608,16 @@
   }
 
   var embedNoteWarn = '';
-  function embedNoteImages(b64) {
-    embedNoteWarn = '';
-    if (!window.luckysheet || !luckysheet.getAllSheets) return b64;
-    var sheets = luckysheet.getAllSheets() || [], groups = [];
+  /* 图片批注 / 浮动图片写进已打开的 CFB 包（读包、写包、getAllSheets 都由 postProcessXlsx 统一做一次） */
+  function embedNoteImages(cfb, sheets) {
+    var groups = [];
     sheets.forEach(function (sh, i) {
-      var d = sh.data || [], notes = [], imgs = [], r, c, row, cell;
-      for (r = 0; r < d.length; r++) {
-        row = d[r]; if (!row) continue;
-        for (c = 0; c < row.length; c++) {
-          cell = row[c];
-          if (cell && cell.ps && cell.ps.img && /^data:image\//.test(cell.ps.img)) notes.push({ r: r, c: c, ps: cell.ps });
-        }
-      }
-      // 粘贴进来的截图是 Luckysheet 原生浮动图片（存在 sheet.images），之前导出完全没带上
+      var notes = [], imgs = [], cell;
+      (sh.celldata || []).forEach(function (cd) {
+        cell = cd.v;
+        if (cell && cell.ps && cell.ps.img && /^data:image\//.test(cell.ps.img)) notes.push({ r: cd.r, c: cd.c, ps: cell.ps });
+      });
+      // 粘贴进来的截图是 Luckysheet 原生浮动图片（存在 sheet.images）
       var im = sh.images;
       if (im && typeof im === 'object') {
         Object.keys(im).forEach(function (k) {
@@ -1590,10 +1629,8 @@
       }
       if (notes.length || imgs.length) groups.push({ idx: i, notes: notes, imgs: imgs });
     });
-    if (!groups.length) return b64;
+    if (!groups.length) return;
     if (!window.XLSX || !XLSX.CFB) throw new Error('缺少写包组件');
-    var C = XLSX.CFB;
-    var cfb = C.read(b64, { type: 'base64' });
     var paths = xlsxSheetPaths(cfb);
     var ct = cfbText(cfb, '[Content_Types].xml') || '';
     var ctSeen = {}, ctAdd = '';
@@ -1676,7 +1713,6 @@
     });
     if (ctAdd) ct = ct.replace('</Types>', ctAdd + '</Types>');
     cfbPut(cfb, '[Content_Types].xml', ct);
-    return C.write(cfb, { type: 'base64', fileType: 'zip' });
   }
 
   /* 从 xlsx 包里读回 xdr 图片锚点 → 图片批注（返回 [{idx, items:[{r,c,dx,dy,cx,cy,dataUrl}]}]） */
@@ -1787,6 +1823,7 @@
     });
   }
   // 切换工作表后 Luckysheet 不会给 ps.img 建框 → 兜底补框
+  var psPossible = false;   // 当前工作簿里有没有旧版 ps 图片批注（create() 里按数据设定）；没有就不必每 500ms 扫全表
   function noteEnsureBoxes() {
     if (!window.luckysheet || !luckysheet.flowdata) return;
     var fd; try { fd = luckysheet.flowdata(); } catch (e) { return; }
@@ -1801,7 +1838,7 @@
     }
   }
   function noteSheetWatch() {
-    if (document.hidden) return;
+    if (!psPossible || document.hidden) return;
     noteEnsureBoxes();
   }
 
@@ -1826,16 +1863,11 @@
     return null;
   }
   var embedFreezeWarn = '';
-  function embedFreeze(b64) {
+  /* 冻结窗格写回 xlsx 的 <pane>（写进已打开的 CFB 包；读包、写包由 postProcessXlsx 统一做） */
+  function embedFreeze(cfb, sheets) {
     embedFreezeWarn = '';
-    if (!window.luckysheet || !luckysheet.getAllSheets) return b64;
-    var sheets = luckysheet.getAllSheets() || [];
     var splits = sheets.map(function (sh) { return freezeSplits(sh.frozen); });
-    if (!splits.some(function (s) { return s && (s.x > 0 || s.y > 0); })) return b64;
-    var C = window.XLSX && XLSX.CFB;
-    if (!C) return b64;
-    var cfb;
-    try { cfb = C.read(b64, { type: 'base64' }); } catch (e) { embedFreezeWarn = '冻结窗格未能写入'; return b64; }
+    if (!splits.some(function (s) { return s && (s.x > 0 || s.y > 0); })) return;
     var paths = xlsxSheetPaths(cfb);
     for (var i = 0; i < splits.length && i < paths.length; i++) {
       var sp = splits[i];
@@ -1857,17 +1889,13 @@
       xml = xml.slice(0, sv.index) + block + xml.slice(sv.index + sv[0].length);
       cfbPut(cfb, paths[i], xml);
     }
-    try { return C.write(cfb, { type: 'base64', fileType: 'zip' }); }
-    catch (e) { embedFreezeWarn = '冻结窗格未能写入'; return b64; }
   }
   /* ---------- v5.10：导出时把“自动换行”写回 xlsx（SheetJS 社区版不写单元格样式） ----------
    * 做法：在 xl/styles.xml 的 cellXfs 里为被换行单元格克隆一份原 xf 并加 <alignment wrapText="1"/>，
-   * 再把 sheetN.xml 里对应 <c> 的 s= 指到新 xf；原 xf 的数字格式等保持不动。 */
-  function embedWrap(b64) {
-    if (!window.luckysheet || !luckysheet.getAllSheets) return b64;
-    var C = window.XLSX && XLSX.CFB;
-    if (!C) return b64;
-    var sheets = luckysheet.getAllSheets() || [];
+   * 再把 sheetN.xml 里对应 <c> 的 s= 指到新 xf；原 xf 的数字格式等保持不动。
+   * 写进已打开的 CFB 包；读包、写包由 postProcessXlsx 统一做。 */
+  function embedWrap(cfb, sheets) {
+    if (!window.XLSX || !XLSX.CFB) return;
     var marks = sheets.map(function (sh) {
       var m = {};
       (sh.celldata || []).forEach(function (cd) {
@@ -1878,15 +1906,13 @@
       });
       return m;
     });
-    if (!marks.some(function (m) { return Object.keys(m).length; })) return b64;
-    var cfb;
-    try { cfb = C.read(b64, { type: 'base64' }); } catch (e) { return b64; }
+    if (!marks.some(function (m) { return Object.keys(m).length; })) return;
     var styles = cfbText(cfb, 'xl/styles.xml');
-    if (!styles) return b64;
+    if (!styles) return;
     var xfsM = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(styles);
-    if (!xfsM) return b64;
+    if (!xfsM) return;
     var xfs = xfsM[1].match(/<xf\b[^>]*\/>|<xf\b[^>]*>[\s\S]*?<\/xf>/g) || [];
-    if (!xfs.length) return b64;
+    if (!xfs.length) return;
     var xfMap = {};   // 原 xf 下标 → 新增的换行 xf 下标
     function wrapXfIndex(srcIdx) {
       if (xfMap[srcIdx] != null) return xfMap[srcIdx];
@@ -1926,12 +1952,84 @@
       });
       if (changedSheet) { cfbPut(cfb, paths[i], xml); did = true; }
     }
-    if (!did) return b64;
+    if (!did) return;
     var newBlock = '<cellXfs count="' + xfs.length + '">' + xfs.join('') + '</cellXfs>';
     styles = styles.slice(0, xfsM.index) + newBlock + styles.slice(xfsM.index + xfsM[0].length);
     cfbPut(cfb, 'xl/styles.xml', styles);
+  }
+  /* ---------- 导出后处理：图片批注 / 冻结窗格 / 自动换行 ----------
+   * 三项都要往 xlsx 包里补内容。原来是各自 CFB.read → 改 → CFB.write（整包解压+重压缩 3 遍），
+   * 还各自 getAllSheets()（深拷贝全部表）一遍。这里合并：getAllSheets 一次、CFB.read 一次、CFB.write 一次；
+   * 三项都没东西要写时直接返回原 b64，不进 CFB。 */
+  function postProcessXlsx(b64) {
+    embedNoteWarn = '';
+    embedFreezeWarn = '';
+    if (!window.luckysheet || !luckysheet.getAllSheets) return b64;
+    var C = window.XLSX && XLSX.CFB;
+    if (!C) return b64;
+    var sheets = luckysheet.getAllSheets() || [];
+    var hasNotes = false, hasFreeze = false, hasWrap = false;
+    for (var i = 0; i < sheets.length; i++) {
+      var sh = sheets[i] || {};
+      if (!hasNotes) {
+        var im = sh.images;
+        if (im && typeof im === 'object') {
+          var iks = Object.keys(im);
+          for (var a = 0; a < iks.length && !hasNotes; a++) {
+            var io = im[iks[a]];
+            if (io && /^data:image\//.test(String(io.src || '')) && noteImgRect(io)) hasNotes = true;
+          }
+        }
+        if (!hasNotes) {
+          var cds = sh.celldata || [];
+          for (var b = 0; b < cds.length; b++) {
+            var cv = cds[b] && cds[b].v;
+            if (cv && cv.ps && cv.ps.img && /^data:image\//.test(cv.ps.img)) { hasNotes = true; break; }
+          }
+        }
+      }
+      if (!hasFreeze) {
+        var sp = freezeSplits(sh.frozen);
+        if (sp && (sp.x > 0 || sp.y > 0)) hasFreeze = true;
+      }
+      if (!hasWrap) {
+        hasWrap = (sh.celldata || []).some(function (cd) {
+          var v = cd && cd.v;
+          if (!v || v.tb !== '2' || v.mc) return false;
+          return (v.m != null && v.m !== '') || (v.v != null && v.v !== '');
+        });
+      }
+    }
+    if (!hasNotes && !hasFreeze && !hasWrap) return b64;
+    var cfb;
+    try { cfb = C.read(b64, { type: 'base64' }); }
+    catch (e) {
+      if (hasNotes) embedNoteWarn = '图片未能写入: ' + (e && e.message ? e.message : e);
+      if (hasFreeze) embedNoteWarn = (embedNoteWarn ? embedNoteWarn + '；' : '') + '冻结窗格未能写入';
+      return b64;
+    }
+    if (hasNotes) {
+      try { embedNoteImages(cfb, sheets); }
+      catch (eN) { embedNoteWarn = '图片未能写入: ' + (eN && eN.message ? eN.message : eN); }
+    }
+    if (hasFreeze) {
+      try {
+        embedFreeze(cfb, sheets);
+        if (embedFreezeWarn) embedNoteWarn = (embedNoteWarn ? embedNoteWarn + '；' : '') + embedFreezeWarn;
+      } catch (eF) {
+        embedNoteWarn = (embedNoteWarn ? embedNoteWarn + '；' : '') + '冻结窗格未能写入';
+      }
+    }
+    if (hasWrap) {
+      try { embedWrap(cfb, sheets); }
+      catch (eW) { /* 换行标记写不进去不影响导出，下次打开仍可在表内重新设置 */ }
+    }
     try { return C.write(cfb, { type: 'base64', fileType: 'zip' }); }
-    catch (e) { return b64; }
+    catch (eC) {
+      if (hasNotes) embedNoteWarn = '图片未能写入: ' + (eC && eC.message ? eC.message : eC);
+      if (hasFreeze) embedNoteWarn = (embedNoteWarn ? embedNoteWarn + '；' : '') + '冻结窗格未能写入';
+      return b64;
+    }
   }
   function csvField(v) {
     if (v === undefined || v === null) return '';
@@ -2001,45 +2099,45 @@
     }
     saving = true;
     saveBtn.disabled = true;
-    try {
-      save();
-      var wb = buildWorkbook();
-      var base = (openedName || '').replace(/\.(xlsx|xlsm|xls|csv)$/i, '');
-      // 默认用原名（不再加时间戳）；保存对话框可直接覆盖原文件或改名另存
-      var name = (base || '计算表') + '.xlsx';
-      var b64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64', compression: true });
-      try { b64 = embedNoteImages(b64); }
-      catch (eN) { embedNoteWarn = '图片未能写入: ' + (eN && eN.message ? eN.message : eN); }
-      try { b64 = embedFreeze(b64); if (embedFreezeWarn) embedNoteWarn = (embedNoteWarn ? embedNoteWarn + '；' : '') + embedFreezeWarn; }
-      catch (eF) { embedNoteWarn = (embedNoteWarn ? embedNoteWarn + '；' : '') + '冻结窗格未能写入'; }
-      try { b64 = embedWrap(b64); }
-      catch (eW) { /* 换行标记写不进去不影响导出，下次打开仍可在表内重新设置 */ }
-      var host = window.chrome && window.chrome.webview;
-      if (host && host.postMessage) {
-        setStatus('保存中…');
-        host.postMessage('save-xlsx|' + name + '|' + b64);
-      } else {
-        // 普通浏览器里运行时兜底为下载
-        var bin = atob(b64);
-        var arr = new Uint8Array(bin.length);
-        for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-        var blob = new Blob([arr], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = name;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
-        setStatus('已导出：' + name + (embedNoteWarn ? '（' + embedNoteWarn + '）' : ''), !!embedNoteWarn);
-        embedNoteWarn = '';
+    setStatus('正在生成 Excel…');
+    /* XLSX.write + 后处理都是同步重活（大表要几秒）：先让状态文字画出来，再在下一轮事件循环里开工 */
+    setTimeout(function () {
+      try {
+        save();
+        var wb = buildWorkbook();
+        var base = (openedName || '').replace(/\.(xlsx|xlsm|xls|csv)$/i, '');
+        // 默认用原名（不再加时间戳）；保存对话框可直接覆盖原文件或改名另存
+        var name = (base || '计算表') + '.xlsx';
+        var b64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64', compression: true });
+        try { b64 = postProcessXlsx(b64); }
+        catch (eP) { embedNoteWarn = '图片未能写入: ' + (eP && eP.message ? eP.message : eP); }
+        var host = window.chrome && window.chrome.webview;
+        if (host && host.postMessage) {
+          setStatus('保存中…');
+          host.postMessage('save-xlsx|' + name + '|' + b64);
+        } else {
+          // 普通浏览器里运行时兜底为下载
+          var bin = atob(b64);
+          var arr = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          var blob = new Blob([arr], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = name;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+          setStatus('已导出：' + name + (embedNoteWarn ? '（' + embedNoteWarn + '）' : ''), !!embedNoteWarn);
+          embedNoteWarn = '';
+        }
+      } catch (e) {
+        setStatus('导出失败：' + (e && e.message ? e.message : e), true);
+      } finally {
+        saving = false;
+        saveBtn.disabled = false;
       }
-    } catch (e) {
-      setStatus('导出失败：' + (e && e.message ? e.message : e), true);
-    } finally {
-      saving = false;
-      saveBtn.disabled = false;
-    }
+    }, 30);
   }
   window.__exportXlsx = exportXlsx;
   window.__buildWorkbook = buildWorkbook;
@@ -2329,27 +2427,51 @@
       }
     }
 
-    for (var R = 0; R <= maxR; R++) {
-      for (var C = 0; C <= maxC; C++) {
-        var mk = R + '_' + C;
-        var cell = ws[XLSX.utils.encode_cell({ r: R, c: C })];
-        var m = covered[mk];
-        var v = null;
-        if (m) {
-          v = { mc: { r: m.r, c: m.c } };
-        } else if (cfg.merge[mk]) {
-          var mm = cfg.merge[mk];
-          v = {};
-          if (cell) { fillCell(v, cell, R, C); if (cell.f) calcChain.push({ r: R, c: C, index: String(idx) }); }
-          v.mc = { r: mm.r, c: mm.c, rs: mm.rs, cs: mm.cs };
-        } else if (cell) {
-          v = {};
-          fillCell(v, cell, R, C);
-          if (cell.f) calcChain.push({ r: R, c: C, index: String(idx) });
-        }
-        if (v) celldata.push({ r: R, c: C, v: v });
+    /* 只遍历工作表里实际存在的单元格（SheetJS 的 ws 只有非空格子），不再 行×列 全扫：
+       5000×200 的表从 100 万次 encode_cell + 查找降到「非空格数量」次。
+       合并区被覆盖的格子、没有单元格记录的合并锚点在后面单独补齐（和原来逐格扫的结果一致）。 */
+    var cellRefRe = /^[A-Za-z]{1,3}[0-9]+$/;
+    var pushed = {};
+    var wsKeys = Object.keys(ws);
+    for (var ki = 0; ki < wsKeys.length; ki++) {
+      var key = wsKeys[ki];
+      if (!cellRefRe.test(key)) continue;      // 跳过 '!ref' / '!cols' 等元数据
+      var cell = ws[key];
+      if (!cell) continue;
+      var pos = XLSX.utils.decode_cell(key);
+      var R = pos.r, C = pos.c;
+      if (R > maxR || C > maxC) continue;
+      var mk = R + '_' + C;
+      var m = covered[mk];
+      var v = null;
+      if (m) {
+        v = { mc: { r: m.r, c: m.c } };
+      } else if (cfg.merge[mk]) {
+        var mm = cfg.merge[mk];
+        v = {};
+        fillCell(v, cell, R, C);
+        if (cell.f) calcChain.push({ r: R, c: C, index: String(idx) });
+        v.mc = { r: mm.r, c: mm.c, rs: mm.rs, cs: mm.cs };
+      } else {
+        v = {};
+        fillCell(v, cell, R, C);
+        if (cell.f) calcChain.push({ r: R, c: C, index: String(idx) });
       }
+      celldata.push({ r: R, c: C, v: v });
+      pushed[mk] = 1;
     }
+    Object.keys(covered).forEach(function (k) {
+      if (pushed[k]) return;
+      var parts = k.split('_'), cr = +parts[0], cc = +parts[1], cm = covered[k];
+      celldata.push({ r: cr, c: cc, v: { mc: { r: cm.r, c: cm.c } } });
+      pushed[k] = 1;
+    });
+    Object.keys(cfg.merge).forEach(function (k) {
+      if (pushed[k]) return;
+      var am = cfg.merge[k];
+      celldata.push({ r: am.r, c: am.c, v: { mc: { r: am.r, c: am.c, rs: am.rs, cs: am.cs } } });
+      pushed[k] = 1;
+    });
 
     if (ws['!cols']) {
       ws['!cols'].forEach(function (col, c) {
@@ -2636,6 +2758,7 @@
       var val = text === undefined || text === null ? '' : String(text);
       val = xlNormFormula(val);
       luckysheet.setCellValue(r, c, val);
+      sheetDirtyMark();
       return true;
     } catch (e) {
       return false;
@@ -3168,6 +3291,7 @@
       var r = sel.r0, col = sel.c0;
       try {
         luckysheet.setCellValue(r, col, fillText(x, from, to));
+        sheetDirtyMark();
         save();
       } catch (e) { status('填入失败：' + (e && e.message ? e.message : e), true); return; }
       closeDialog();
@@ -3955,9 +4079,14 @@
     if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
       window.chrome.webview.postMessage('get-mirror');
     }
-    // 每 2 秒检查一次变更并自动保存（关闭/隐藏窗口时再存一次）
-    setInterval(save, 2000);
-    // 图片批注框兜底：切表、重载后 Luckysheet 可能只建空文本框/不建框，这里补齐
+    // 每 15 秒检查一次自动存档：hook 置了脏标记才做全量保存（getAllSheets 深拷贝+扫描+stringify 很贵），
+    // 另外每 8 次（2 分钟）强制核对一次兜底；关闭/隐藏窗口时照旧立即保存
+    var saveTick = 0;
+    setInterval(function () {
+      saveTick++;
+      if (saveDirty || saveTick % 8 === 0) save();
+    }, 15000);
+    // 图片批注框兜底：仅当工作簿里有旧版 ps 图片批注时才轮询补齐（没有就只做一次布尔判断）
     setInterval(noteSheetWatch, 500);
   } catch (e) {
     var el = document.getElementById('err');

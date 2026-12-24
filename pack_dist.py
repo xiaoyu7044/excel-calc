@@ -10,6 +10,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(ROOT, "dist", "v4")
 FILES = ["ExcelCalc.exe", "UnitConvEditor.exe", "WebView2Loader.dll",
          "unitconv.json", "unitconv-editor.html", "单位词典规范.md"]
+# dist/v4 里没放 unitconv.json 时的备选来源：用出厂词典顶上（程序里它和运行时词典格式相同）
+FALLBACK = {"unitconv.json": os.path.join(ROOT, "wv2", "unitconv.factory.json")}
 DIRS = ["app"]
 
 
@@ -20,6 +22,9 @@ def main():
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for name in FILES:
             p = os.path.join(SRC, name)
+            if not os.path.isfile(p) and name in FALLBACK and os.path.isfile(FALLBACK[name]):
+                p = FALLBACK[name]
+                print("fallback:", name, "<-", os.path.relpath(p, ROOT))
             if os.path.isfile(p):
                 z.write(p, name)
             else:

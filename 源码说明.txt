@@ -1,0 +1,30 @@
+ExcelCalc v5.24 源码说明
+
+本体：Windows 任务栏算式条（纯 Win32 常驻，单文件 C 宿主）+ 内嵌 WebView2 的表格面板（Luckysheet）。
+      工程开源（MIT）：https://github.com/xiaoyu7044/excel-calc ，本包 = 该仓库 v5.24 标签的源码快照，
+      不含 .git、构建产物与第三方大包（Luckysheet / SheetJS / jQuery 的完整源码包及其 .tgz 未附带，
+      运行时用的合并文件已在 wv2/app/ 下），开源源码不内置任何更新服务器地址（更新源构建时用
+      -DAPP_UPDATE_URL=L"https://..." 或私有文件 wv2/update_url.local 注入，默认构建不启用在线更新）。
+
+目录：
+  wv2/host.c                  Win32 + WebView2 宿主（底栏、托盘、弹出面板、算式解析、自动更新）
+  wv2/app/index.html          界面页（Luckysheet 表格 + 底栏输入联想/单位换算/更新弹窗等前端逻辑）
+  wv2/app/                    界面运行资源（luckysheet.umd.js、xlsx.full.min.js、css/fonts/plugins 等）
+  wv2/unitconv.factory.json   单位词典出厂版；运行时用 unitconv.json（首次运行自动生成）
+  wv2/sdk/build/native/include/   WebView2 SDK 头文件
+  wv2/sdk/runtimes/win-x64/native/WebView2Loader.dll
+  wv2/fake_tray.c             Wine 验证用假任务栏（可选）
+  wv2/gen_factory.py, make_icon.py, icon.rc, ExcelCalc.ico
+  editor/                     单位词典编辑器 UnitConvEditor（WebView2 小程序）
+  build_v4.sh                 构建脚本（Linux mingw 交叉编译）；单位词典编辑器在 editor/ 下用 editor/build_editor.sh
+  pack_dist.py                发版打包脚本
+  README.md / CHANGELOG.md / LICENSE / THIRD_PARTY_NOTICES.md
+
+编译（需 mingw-w64，含 windres）：
+  bash build_v4.sh          # 产物在 dist/ 或 wv2/ExcelCalc.exe（按脚本内输出路径）
+或手工：
+  x86_64-w64-mingw32-windres wv2/icon.rc -O coff -o icon_res.o
+  x86_64-w64-mingw32-gcc -O2 -mwindows -D_WIN32_WINNT=0x0A00     -I wv2/sdk/build/native/include -o ExcelCalc.exe wv2/host.c icon_res.o     -ladvapi32 -lgdi32 -lmsimg32 -luser32 -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -lcomdlg32 -lwinhttp -lbcrypt -lm -static
+
+运行：ExcelCalc.exe + WebView2Loader.dll + app/（及 unitconv.json）同目录；需 Win10/11 自带 WebView2 Runtime。
+版本：5.24（2026-12-25）

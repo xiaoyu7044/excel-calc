@@ -146,6 +146,8 @@ static int g_hist_idx = -1;             /* ↑/↓ 翻历史时的位置，-1 = 
 static wchar_t g_hist_draft[160] = L"";
 static int g_prec = 10;                 /* 结果有效位：10 / 12 / 15 */
 static int g_group = 0;                 /* 结果是否千分位分隔 */
+static wchar_t g_exe_dir[MAX_PATH * 2];        /* exe 所在目录（带结尾反斜杠），init_paths 里只算一次 */
+static wchar_t g_dict_path[MAX_PATH * 2 + 32]; /* <exe 目录>\unitconv.json */
 static wchar_t g_page[MAX_PATH * 2];
 static wchar_t g_page_url[MAX_PATH * 6];
 static int g_hover = 0;             /* 0 无 / 2 复制 / 4 可拖动区 */
@@ -435,6 +437,21 @@ static int theme_refresh(void) {
     if (g_panel) InvalidateRect(g_panel, NULL, TRUE);
     theme_push_page();
     return 1;
+}
+
+/* 每 3 秒一次的兜底轮询只读一次注册表里的深浅色开关（防漏广播）；变了才做完整刷新
+   （完整刷新还要读强调色、抓屏采样任务栏底色，比较重）。强调色/任务栏底色变化有系统广播单独触发。 */
+static void theme_poll(void) {
+    static DWORD last_light = 0;
+    static int inited = 0;
+    DWORD light = 1;
+    if (!reg_read_dword(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"SystemUsesLightTheme", &light))
+        light = 1;
+    if (inited && light == last_light) return;
+    inited = 1;
+    last_light = light;
+    theme_refresh();
 }
 
 
@@ -804,6 +821,9 @@ static void init_paths(void) {
     dir[MAX_PATH * 2 - 1] = 0;
     wchar_t *slash = wcsrchr(dir, L'\\');
     if (slash) *(slash + 1) = 0;
+    wcsncpy(g_exe_dir, dir, MAX_PATH * 2 - 1);
+    g_exe_dir[MAX_PATH * 2 - 1] = 0;
+    swprintf(g_dict_path, MAX_PATH * 2 + 32, L"%lsunitconv.json", g_exe_dir);
     swprintf(g_page, MAX_PATH * 2, L"%lsapp\\index.html", dir);
     g_page_url[0] = 0;
     {
@@ -871,7 +891,11 @@ struct CtrlHandler {
 
 static HRESULT STDMETHODCALLTYPE env_qry(struct EnvHandler *s, REFIID iid, void **out);
 static ULONG STDMETHODCALLTYPE env_add(struct EnvHandler *s) { return (ULONG)++s->refs; }
-static ULONG STDMETHODCALLTYPE env_rel(struct EnvHandler *s) { return (ULONG)--s->refs; }
+static ULONG STDMETHODCALLTYPE env_rel(struct EnvHandler *s) {
+    ULONG r = (ULONG)--s->refs;
+    if (r == 0) free(s);   /* 我们自己持有的引用在 ensure_webview 里丢掉；运行时用完回调对象 Release 到 0 时释放内存 */
+    return r;
+}
 static HRESULT STDMETHODCALLTYPE env_invoke(struct EnvHandler *s, HRESULT hr, ICoreWebView2Environment *env) {
     if (SUCCEEDED(hr) && env) {
         s->env = env;
@@ -892,7 +916,11 @@ static HRESULT STDMETHODCALLTYPE env_qry(struct EnvHandler *s, REFIID iid, void 
 
 static HRESULT STDMETHODCALLTYPE ctrl_qry(struct CtrlHandler *s, REFIID iid, void **out);
 static ULONG STDMETHODCALLTYPE ctrl_add(struct CtrlHandler *s) { return (ULONG)++s->refs; }
-static ULONG STDMETHODCALLTYPE ctrl_rel(struct CtrlHandler *s) { return (ULONG)--s->refs; }
+static ULONG STDMETHODCALLTYPE ctrl_rel(struct CtrlHandler *s) {
+    ULONG r = (ULONG)--s->refs;
+    if (r == 0) free(s);
+    return r;
+}
 static HRESULT STDMETHODCALLTYPE ctrl_invoke(struct CtrlHandler *s, HRESULT hr, ICoreWebView2Controller *ctrl) {
     if (SUCCEEDED(hr) && ctrl) {
         s->ctrl = ctrl;
@@ -1341,21 +1369,37 @@ static void do_open_path(const wchar_t *file, int via_page) {
 
     const wchar_t *base = file;
     for (const wchar_t *p = file; *p; p++) if (*p == L'\\' || *p == L'/') base = p + 1;
-    wchar_t escn[600];
-    js_escape(base, escn, 600);
-    size_t jslen = o + 600;
-    wchar_t *js = (wchar_t *)malloc((jslen + 1) * sizeof(wchar_t));
-    if (!js) {
-        free(b64);
-        open_feedback(0, L"内存不足");
-        return;
+    /* 优先走宿主→页面的 WebMessage（页面在 message 监听里分发）：base64 不再拼成一段 JS 源码，
+       省掉 V8 按脚本解析几千万字符的开销和一份同尺寸的脚本拷贝。
+       消息格式：open|<via_page 0/1>|<文件名>|<base64>（Windows 文件名不含 '|'，base64 也不含）。 */
+    int sent = 0;
+    {
+        size_t mcap = o + wcslen(base) + 16;
+        wchar_t *wm = (wchar_t *)malloc(mcap * sizeof(wchar_t));
+        if (wm) {
+            swprintf(wm, mcap, L"open|%d|%ls|%ls", via_page ? 1 : 0, base, b64);
+            if (g_webview && SUCCEEDED(g_webview->lpVtbl->PostWebMessageAsString(g_webview, wm))) sent = 1;
+            free(wm);
+        }
     }
-    swprintf(js, jslen, via_page ? L"window.__hostOpenPath && window.__hostOpenPath(\"%ls\",\""
-                                 : L"window.__loadWorkbook && window.__loadWorkbook(\"%ls\",\"", escn);
-    wcscat(js, b64);
-    wcscat(js, L"\")");
-    webview_exec(js);
-    free(js);
+    if (!sent) {
+        /* 退路：老写法（直接 ExecuteScript 一段脚本）。缓冲按实际长度算，避免文件名很长时越界。 */
+        wchar_t escn[600];
+        js_escape(base, escn, 600);
+        size_t jslen = o + wcslen(escn) + 64;
+        wchar_t *js = (wchar_t *)malloc((jslen + 1) * sizeof(wchar_t));
+        if (!js) {
+            free(b64);
+            open_feedback(0, L"内存不足");
+            return;
+        }
+        swprintf(js, jslen, via_page ? L"window.__hostOpenPath && window.__hostOpenPath(\"%ls\",\""
+                                     : L"window.__loadWorkbook && window.__loadWorkbook(\"%ls\",\"", escn);
+        wcscat(js, b64);
+        wcscat(js, L"\")");
+        webview_exec(js);
+        free(js);
+    }
     free(b64);
     recent_add(file);
 }
@@ -1406,13 +1450,7 @@ static wchar_t *bytes_to_b64(const unsigned char *buf, DWORD n) {
 }
 
 static void dict_send(void) {
-    wchar_t exe[MAX_PATH * 2];
-    GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
-    wchar_t *sl = wcsrchr(exe, L'\\');
-    if (sl) sl[1] = 0;
-    wchar_t path[MAX_PATH * 2];
-    swprintf(path, MAX_PATH * 2, L"%lsunitconv.json", exe);
-    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+    HANDLE f = CreateFileW(g_dict_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) {
         webview_exec(L"window.__ucDict && window.__ucDict('missing','')");
@@ -1452,7 +1490,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.23"
+#define APP_VERSION L"5.24"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -2050,9 +2088,13 @@ out:
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
-    upd_push(L"extracting", L"", L"");
-    Sleep(400);
-    if (g_app) PostMessageW(g_app, WM_APP_UPD, 2, 0);
+    /* 这里是工作线程：不能直接调 upd_push（内部 ExecuteScript 是 WebView2/STA 调用，upd_push 还用了静态缓冲）。
+       交给 UI 线程去推「extracting」状态（WM_APP_UPD 4），再发退出消息（2）。 */
+    if (g_app) {
+        PostMessageW(g_app, WM_APP_UPD, 4, 0);
+        Sleep(400);
+        PostMessageW(g_app, WM_APP_UPD, 2, 0);
+    }
     return 0;
 }
 
@@ -2210,7 +2252,7 @@ static int ensure_webview(void) {
     if (!g_env) {
         HANDLE env_done = CreateEventW(NULL, TRUE, FALSE, NULL);
         struct EnvHandler *eh = (struct EnvHandler *)calloc(1, sizeof(*eh));
-        if (!env_done || !eh) goto out;
+        if (!env_done || !eh) { if (env_done) CloseHandle(env_done); if (eh) free(eh); goto out; }
         eh->vtbl = (const void **)env_vtbl;
         eh->refs = 1;
         eh->done = env_done;
@@ -2231,22 +2273,30 @@ static int ensure_webview(void) {
                                   (ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *)eh);
         if (FAILED(hr)) {
             MessageBoxW(g_bar, L"WebView2 \u73af\u5883\u521b\u5efa\u5931\u8d25\u3002", L"Excel \u8ba1\u7b97\u5668", MB_OK | MB_ICONERROR);
+            CloseHandle(env_done);
+            env_rel(eh);
             goto out;
         }
-        if (!pump_until(env_done, 15000) || !eh->env) {
-            MessageBoxW(g_bar, L"WebView2 Runtime \u4e0d\u53ef\u7528\u6216\u8d85\u65f6\u3002\n"
-                        L"\u8bf7\u5b89\u88c5 WebView2 Runtime \u540e\u91cd\u8bd5\uff1a\n"
-                        L"https://developer.microsoft.com/microsoft-edge/webview2/",
-                        L"Excel \u8ba1\u7b97\u5668", MB_OK | MB_ICONERROR);
-            goto out;
+        {
+            BOOL env_ok = pump_until(env_done, 15000);
+            if (env_ok) CloseHandle(env_done);   /* 回调已到：关事件；超时则事件留给可能迟到的回调 */
+            if (!env_ok || !eh->env) {
+                MessageBoxW(g_bar, L"WebView2 Runtime \u4e0d\u53ef\u7528\u6216\u8d85\u65f6\u3002\n"
+                            L"\u8bf7\u5b89\u88c5 WebView2 Runtime \u540e\u91cd\u8bd5\uff1a\n"
+                            L"https://developer.microsoft.com/microsoft-edge/webview2/",
+                            L"Excel \u8ba1\u7b97\u5668", MB_OK | MB_ICONERROR);
+                if (env_ok) env_rel(eh);   /* 回调已到：丢掉我们自己的引用，运行时用完自动 free */
+                goto out;
+            }
+            g_env = eh->env;
+            env_rel(eh);
         }
-        g_env = eh->env;
     }
 
     {
         HANDLE ctrl_done = CreateEventW(NULL, TRUE, FALSE, NULL);
         struct CtrlHandler *ch = (struct CtrlHandler *)calloc(1, sizeof(*ch));
-        if (!ctrl_done || !ch) goto out;
+        if (!ctrl_done || !ch) { if (ctrl_done) CloseHandle(ctrl_done); if (ch) free(ch); goto out; }
         ch->vtbl = (const void **)ctrl_vtbl;
         ch->refs = 1;
         ch->done = ctrl_done;
@@ -2254,13 +2304,21 @@ static int ensure_webview(void) {
             g_env, g_panel, (ICoreWebView2CreateCoreWebView2ControllerCompletedHandler *)ch);
         if (FAILED(hr) && hr != E_PENDING) {
             MessageBoxW(g_bar, L"WebView2 \u63a7\u5236\u5668\u521b\u5efa\u5931\u8d25\u3002", L"Excel \u8ba1\u7b97\u5668", MB_OK | MB_ICONERROR);
+            CloseHandle(ctrl_done);
+            ctrl_rel(ch);
             goto out;
         }
-        if (!pump_until(ctrl_done, 15000) || !ch->ctrl) {
-            MessageBoxW(g_bar, L"WebView2 \u63a7\u5236\u5668\u521b\u5efa\u8d85\u65f6\u3002", L"Excel \u8ba1\u7b97\u5668", MB_OK | MB_ICONERROR);
-            goto out;
+        {
+            BOOL ctrl_ok = pump_until(ctrl_done, 15000);
+            if (ctrl_ok) CloseHandle(ctrl_done);
+            if (!ctrl_ok || !ch->ctrl) {
+                MessageBoxW(g_bar, L"WebView2 \u63a7\u5236\u5668\u521b\u5efa\u8d85\u65f6\u3002", L"Excel \u8ba1\u7b97\u5668", MB_OK | MB_ICONERROR);
+                if (ctrl_ok) ctrl_rel(ch);
+                goto out;
+            }
+            g_controller = ch->ctrl;
+            ctrl_rel(ch);
         }
-        g_controller = ch->ctrl;
     }
 
     g_controller->lpVtbl->put_IsVisible(g_controller, TRUE);
@@ -2561,12 +2619,19 @@ static BOOL CALLBACK tb_enum_proc(HWND h, LPARAM lp) {
     }
     return TRUE;
 }
+/* 缓存上次找到的任务栏窗口：overlay_update 每 300ms 都要找一次，原来每次都是 EnumWindows 枚举全系统顶层窗口。
+   任务栏被重建（explorer 重启）后旧句柄失效，IsWindow 检查会让它重新枚举。 */
 static HWND taskbar_for_monitor(HMONITOR mon) {
+    static HWND cache = NULL;
+    static HMONITOR cache_mon = NULL;
     if (!mon) return NULL;
+    if (cache && cache_mon == mon && IsWindow(cache)) return cache;
     TbFind f;
     f.mon = mon;
     f.hit = NULL;
     EnumWindows(tb_enum_proc, (LPARAM)&f);
+    cache = f.hit;
+    cache_mon = mon;
     return f.hit;
 }
 
@@ -3481,12 +3546,7 @@ static ULONGLONG uc_dict_sig(const wchar_t *path) {
     return sig ? sig : 1;
 }
 static void uc_load_dict(void) {
-    wchar_t exe[MAX_PATH * 2];
-    GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
-    wchar_t *sl = wcsrchr(exe, L'\\');
-    if (sl) sl[1] = 0;
-    wchar_t path[MAX_PATH * 2 + 32];
-    swprintf(path, MAX_PATH * 2 + 32, L"%lsunitconv.json", exe);
+    const wchar_t *path = g_dict_path; /* 路径在 init_paths 里算好；每次按键都走这里，不再重复取 exe 路径 */
     ULONGLONG sig = uc_dict_sig(path);
     if (sig && sig == g_uc_sig && g_uc_n > 0) return;   /* 文件没变，不重复解析 */
     ULONGLONG prev = g_uc_sig;
@@ -3973,6 +4033,7 @@ static void ac_paint(HDC dc, int w, int h) {
     HFONT fs = CreateFontW(-DP(10), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                            DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei");
+    HGDIOBJ old_font = SelectObject(dc, g_font_ui ? g_font_ui : GetStockObject(DEFAULT_GUI_FONT)); /* 删 fs 前要还回去 */
     int nvis = ac_vis_n(), has_sb = (g_ac_n > nvis);
     for (int k = 0; k < nvis; k++) {
         int i = g_ac_top + k;
@@ -4032,6 +4093,7 @@ static void ac_paint(HDC dc, int w, int h) {
     swprintf(cnt, 16, L"%d/%d", g_ac_sel + 1, g_ac_n);
     RECT cr = { w - DP(46), hr.top, w - DP(8), hr.bottom };
     DrawTextW(dc, cnt, -1, &cr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dc, old_font);   /* 先把旧字体选回去；fs 还选在 dc 里时 DeleteObject 会失败、每画一次漏一个字体句柄 */
     DeleteObject(fs);
     HBRUSH fb = CreateSolidBrush(bd);
     FrameRect(dc, &rc, fb);
@@ -4613,6 +4675,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             upd_push(L"downloading", pct, L"");
             break;
         }
+        case 4: upd_push(L"extracting", L"", L""); break; /* 下载线程启动脚本后请求 UI 线程推「正在解压」状态 */
         case 2: PostMessageW(hwnd, WM_CLOSE, 0, 0); break; /* 脚本已启动，主程序退出让位 */
         case 3: /* 下载/校验失败 */
             g_upd_busy = 0;
@@ -4686,7 +4749,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (++g_timer_div >= 10) { /* 3 秒兜底轮询一次主题，防漏广播 */
                 g_timer_div = 0;
-                theme_refresh();
+                theme_poll();
             }
             if (g_overlay) overlay_update();
             dict_editor_poll();
@@ -4940,7 +5003,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.23");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.24");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -4958,13 +5021,10 @@ static void bar_apply_view(void) {
 /* 编辑单位词典：优先启动同目录的可视化编辑器 UnitConvEditor.exe；
    没有编辑器就用系统默认程序打开 unitconv.json。编辑器退出后重读词典并推给页面。 */
 static void edit_unit_dict(void) {
-    wchar_t exe[MAX_PATH * 2], editor[MAX_PATH * 2], dict[MAX_PATH * 2];
-    GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
-    wchar_t *sl = wcsrchr(exe, L'\\');
-    if (!sl) return;
-    sl[1] = 0;
-    swprintf(editor, MAX_PATH * 2, L"%lsUnitConvEditor.exe", exe);
-    swprintf(dict, MAX_PATH * 2, L"%lsunitconv.json", exe);
+    wchar_t editor[MAX_PATH * 2 + 32], dict[MAX_PATH * 2 + 32];
+    if (!g_exe_dir[0]) return;
+    swprintf(editor, MAX_PATH * 2 + 32, L"%lsUnitConvEditor.exe", g_exe_dir);
+    swprintf(dict, MAX_PATH * 2 + 32, L"%ls", g_dict_path);
     if (GetFileAttributesW(editor) != INVALID_FILE_ATTRIBUTES) {
         SHELLEXECUTEINFOW sei;
         memset(&sei, 0, sizeof(sei));
@@ -4972,7 +5032,7 @@ static void edit_unit_dict(void) {
         sei.fMask = SEE_MASK_NOCLOSEPROCESS;
         sei.lpVerb = L"open";
         sei.lpFile = editor;
-        sei.lpDirectory = exe;
+        sei.lpDirectory = g_exe_dir;
         sei.nShow = SW_SHOWNORMAL;
         if (ShellExecuteExW(&sei) && sei.hProcess) {
             if (g_dict_proc) CloseHandle(g_dict_proc);
@@ -4981,7 +5041,7 @@ static void edit_unit_dict(void) {
         }
     }
     if (GetFileAttributesW(dict) != INVALID_FILE_ATTRIBUTES) {
-        if ((INT_PTR)ShellExecuteW(NULL, L"open", dict, NULL, exe, SW_SHOWNORMAL) > 32) return;
+        if ((INT_PTR)ShellExecuteW(NULL, L"open", dict, NULL, g_exe_dir, SW_SHOWNORMAL) > 32) return;
     }
     MessageBoxW(g_panel_visible && g_panel ? g_panel : NULL,
                 L"\u627e\u4e0d\u5230\u5355\u4f4d\u8bcd\u5178 unitconv.json\u3002\n\u8bf7\u786e\u8ba4\u5b83\u4e0e ExcelCalc.exe \u5728\u540c\u4e00\u6587\u4ef6\u5939\u3002",

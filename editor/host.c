@@ -37,7 +37,11 @@ struct CtrlHandler { const void **vtbl; long refs; HANDLE done; ICoreWebView2Con
 
 static HRESULT STDMETHODCALLTYPE env_qry(struct EnvHandler *s, REFIID iid, void **out);
 static ULONG STDMETHODCALLTYPE env_add(struct EnvHandler *s) { return (ULONG)++s->refs; }
-static ULONG STDMETHODCALLTYPE env_rel(struct EnvHandler *s) { return (ULONG)--s->refs; }
+static ULONG STDMETHODCALLTYPE env_rel(struct EnvHandler *s) {
+    ULONG r = (ULONG)--s->refs;
+    if (r == 0) free(s);   /* 运行时用完回调对象 Release 到 0 时释放内存；自己的引用在 init_webview 里丢掉 */
+    return r;
+}
 static HRESULT STDMETHODCALLTYPE env_invoke(struct EnvHandler *s, HRESULT hr, ICoreWebView2Environment *env) {
     if (SUCCEEDED(hr) && env) { s->env = env; env->lpVtbl->AddRef(env); }
     SetEvent(s->done);
@@ -55,7 +59,11 @@ static HRESULT STDMETHODCALLTYPE env_qry(struct EnvHandler *s, REFIID iid, void 
 
 static HRESULT STDMETHODCALLTYPE ctrl_qry(struct CtrlHandler *s, REFIID iid, void **out);
 static ULONG STDMETHODCALLTYPE ctrl_add(struct CtrlHandler *s) { return (ULONG)++s->refs; }
-static ULONG STDMETHODCALLTYPE ctrl_rel(struct CtrlHandler *s) { return (ULONG)--s->refs; }
+static ULONG STDMETHODCALLTYPE ctrl_rel(struct CtrlHandler *s) {
+    ULONG r = (ULONG)--s->refs;
+    if (r == 0) free(s);
+    return r;
+}
 static HRESULT STDMETHODCALLTYPE ctrl_invoke(struct CtrlHandler *s, HRESULT hr, ICoreWebView2Controller *ctrl) {
     if (SUCCEEDED(hr) && ctrl) { s->ctrl = ctrl; ctrl->lpVtbl->AddRef(ctrl); }
     SetEvent(s->done);
@@ -387,7 +395,7 @@ static int init_webview(void) {
     if (!g_env) {
         HANDLE done = CreateEventW(NULL, TRUE, FALSE, NULL);
         struct EnvHandler *eh = (struct EnvHandler *)calloc(1, sizeof(*eh));
-        if (!done || !eh) return 0;
+        if (!done || !eh) { if (done) CloseHandle(done); if (eh) free(eh); return 0; }
         eh->vtbl = (const void **)env_vtbl; eh->refs = 1; eh->done = done;
         wchar_t udir[MAX_PATH * 2] = L"", la[MAX_PATH] = L"";
         if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)) {
@@ -400,29 +408,41 @@ static int init_webview(void) {
             swprintf(udir, MAX_PATH * 2, L"%lsWebView2", g_exe_dir);
         }
         HRESULT hr = g_create_env(NULL, udir, NULL, (ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *)eh);
-        if (FAILED(hr) || !pump_until(done, 15000) || !eh->env) {
+        if (FAILED(hr)) {
             MessageBoxW(g_hwnd, L"WebView2 Runtime 不可用或超时。\n请安装 WebView2 Runtime 后重试：\nhttps://developer.microsoft.com/microsoft-edge/webview2/", L"单位词典编辑器", MB_OK | MB_ICONERROR);
+            CloseHandle(done); env_rel(eh);
+            return 0;
+        }
+        BOOL env_ok = pump_until(done, 15000);
+        if (env_ok) CloseHandle(done);   /* 超时：事件留给可能迟到的回调，不关 */
+        if (!env_ok || !eh->env) {
+            MessageBoxW(g_hwnd, L"WebView2 Runtime 不可用或超时。\n请安装 WebView2 Runtime 后重试：\nhttps://developer.microsoft.com/microsoft-edge/webview2/", L"单位词典编辑器", MB_OK | MB_ICONERROR);
+            if (env_ok) env_rel(eh);
             return 0;
         }
         g_env = eh->env;
-        CloseHandle(done);
+        env_rel(eh);
     }
     {
         HANDLE done = CreateEventW(NULL, TRUE, FALSE, NULL);
         struct CtrlHandler *ch = (struct CtrlHandler *)calloc(1, sizeof(*ch));
-        if (!done || !ch) return 0;
+        if (!done || !ch) { if (done) CloseHandle(done); if (ch) free(ch); return 0; }
         ch->vtbl = (const void **)ctrl_vtbl; ch->refs = 1; ch->done = done;
         HRESULT hr = g_env->lpVtbl->CreateCoreWebView2Controller(g_env, g_webview_hwnd, (ICoreWebView2CreateCoreWebView2ControllerCompletedHandler *)ch);
         if (FAILED(hr) && hr != E_PENDING) {
             MessageBoxW(g_hwnd, L"WebView2 控制器创建失败。", L"单位词典编辑器", MB_OK | MB_ICONERROR);
+            CloseHandle(done); ctrl_rel(ch);
             return 0;
         }
-        if (!pump_until(done, 15000) || !ch->ctrl) {
+        BOOL ctrl_ok = pump_until(done, 15000);
+        if (ctrl_ok) CloseHandle(done);
+        if (!ctrl_ok || !ch->ctrl) {
             MessageBoxW(g_hwnd, L"WebView2 控制器创建超时。", L"单位词典编辑器", MB_OK | MB_ICONERROR);
+            if (ctrl_ok) ctrl_rel(ch);
             return 0;
         }
         g_controller = ch->ctrl;
-        CloseHandle(done);
+        ctrl_rel(ch);
     }
     g_controller->lpVtbl->put_IsVisible(g_controller, TRUE);
     if (FAILED(g_controller->lpVtbl->get_CoreWebView2(g_controller, &g_webview)) || !g_webview) return 0;
