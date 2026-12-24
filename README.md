@@ -3,7 +3,7 @@
 Windows 任务栏上的算式条 + 随手可开的表格面板。  
 A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
 
-- 下载 / Download: [ExcelCalc-v5.22.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
+- 下载 / Download: [ExcelCalc-v5.23.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
 - 许可证 / License: [MIT](LICENSE)
 
 ## 功能特性
@@ -46,7 +46,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 - 面板可调整大小：拖四面边缘或四角即可放大/缩小（宽高下限 380×260，不会拖出屏幕），尺寸自动记住
 - 单位词典快捷编辑：底栏右键菜单 →「编辑单位词典…」，直接打开可视化编辑器（没有编辑器则用系统默认程序打开 `unitconv.json`），改完保存退出自动生效
 - 面板隐藏后闲置 5 分钟自动释放 WebView2 内存
-- **可选自动更新**：若构建时通过 `-DAPP_UPDATE_URL=L"https://你的更新源/..."` 或私有文件 `wv2/update_url.local` 注入了更新源，程序会在启动时后台检查最新版（每天最多自动检查一次，手动检查不受限制；托盘气泡提示，点托盘打开面板查看），托盘/底栏右键菜单也有「检查更新」；下载后校验 SHA-256，弹窗同时列出该版本的更新内容，询问「立即更新 / 稍后 / 跳过此版本 / 今天不再提醒」，确认后先把旧版备份到 `backup-prev/` 再替换程序并重启，替换失败自动回滚旧版。只更新程序文件，不动 `unitconv.json`（单位词典）和表格数据。**开源源码不含任何更新服务器地址，默认构建不启用在线更新。**
+- **可选自动更新**：若构建时通过 `-DAPP_UPDATE_URL=L"https://你的更新源/..."` 或私有文件 `wv2/update_url.local` 注入了更新源，程序会在启动时后台检查最新版（每天最多自动检查一次，手动检查不受限制；托盘气泡提示，点托盘打开面板查看），托盘/底栏右键菜单也有「检查更新」；下载后校验 SHA-256，弹窗按版本列出从当前版本到最新版本所有落后版本的更新内容，询问「立即更新 / 稍后 / 跳过此版本 / 今天不再提醒」，确认后先把旧版备份到 `backup-prev/` 再替换程序并重启，替换失败自动回滚旧版。只更新程序文件，不动 `unitconv.json`（单位词典）和表格数据。**开源源码不含任何更新服务器地址，默认构建不启用在线更新。**
 
 ## 运行要求
 
@@ -55,7 +55,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 ## 安装使用
 
-1. 解压发布包 `ExcelCalc-v5.22.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
+1. 解压发布包 `ExcelCalc-v5.23.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
 2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
 3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
 

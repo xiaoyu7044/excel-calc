@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.22</title>
+<title>Excel 计算器 v5.23</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -224,13 +224,15 @@
   /* ---------- 自动更新弹窗 ---------- */
   #updMask { position:fixed; inset:0; background:rgba(10,22,36,.36); display:none; align-items:center; justify-content:center; z-index:100000; }
   #updMask.on { display:flex; }
-  #updBox { width:calc(100% - 26px); max-width:382px; background:var(--uc-card,#fff); border:1px solid var(--uc-line,#e3e8ee); border-radius:10px; box-shadow:0 12px 34px rgba(8,24,40,.3); padding:15px 17px 13px; color:var(--uc-ink,#12263a); font:13px/1.65 "Microsoft YaHei","Segoe UI",sans-serif; }
+  #updBox { width:calc(100% - 26px); max-width:382px; max-height:calc(100vh - 48px); display:flex; flex-direction:column; background:var(--uc-card,#fff); border:1px solid var(--uc-line,#e3e8ee); border-radius:10px; box-shadow:0 12px 34px rgba(8,24,40,.3); padding:15px 17px 13px; color:var(--uc-ink,#12263a); font:13px/1.65 "Microsoft YaHei","Segoe UI",sans-serif; }
   #updTitle { margin:0 0 6px; font-size:14.5px; font-weight:600; }
-  #updMsg { font-size:12.5px; color:var(--uc-ink,#12263a); word-break:break-word; }
+  #updMsg { font-size:12.5px; color:var(--uc-ink,#12263a); word-break:break-word; flex:1 1 auto; min-height:0; overflow:auto; }
   #updMsg b { color:var(--uc-num,#0b4f93); font-weight:700; }
   #updMsg .u-dim { color:var(--uc-muted,#7b8b99); font-size:12px; }
-  #updMsg .u-notes { margin:8px 0 4px; padding:7px 10px; border-radius:6px; background:rgba(13,43,69,.05); border:1px solid rgba(13,43,69,.10); font-size:12px; line-height:1.65; max-height:190px; overflow:auto; }
+  #updMsg .u-notes { margin:8px 0 4px; padding:7px 10px; border-radius:6px; background:rgba(13,43,69,.05); border:1px solid rgba(13,43,69,.10); font-size:12px; line-height:1.65; }
   #updMsg .u-notes-h { font-weight:700; margin-bottom:2px; }
+  #updMsg .u-notes-v { font-weight:700; color:var(--uc-num,#0b4f93); margin-top:6px; }
+  #updMsg .u-notes-v:first-child { margin-top:0; }
   #updMsg .u-notes-i { position:relative; padding-left:11px; }
   #updMsg .u-notes-i::before { content:"·"; position:absolute; left:1px; }
   #updBars { margin-top:10px; }
@@ -379,7 +381,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.22">表格</span>
+  <span id="title" title="Excel 计算器 v5.23">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -3392,6 +3394,36 @@
     b = b == null ? '' : String(b);
     c = c == null ? '' : String(c);
     updActs.innerHTML = '';
+    var updLines = c ? String(c).split(/\r?\n/) : [];
+    var updVers = updLines.filter(function (l) { return /^v\d+(\.\d+)+(\s|$)/.test(l.trim()); });
+    function updNotesNode() {
+      /* v5.23：服务器把“当前版本→最新版本”之间所有版本的更新内容按版本累加返回，
+         每个版本一行 vX.Y 标题；全部显示（弹窗内容区可滚动，不截断）。 */
+      var nt = document.createElement('div');
+      nt.className = 'u-notes';
+      var nh = document.createElement('div');
+      nh.className = 'u-notes-h';
+      nh.textContent = '更新内容' + (updVers.length > 1 ? '（跨 ' + updVers.length + ' 个版本）' : '') + '：';
+      nt.appendChild(nh);
+      updLines.forEach(function (raw) {
+        var line = raw.trim();
+        if (!line) return;
+        if (/^v\d+(\.\d+)+(\s|$)/.test(line)) {
+          var vh = document.createElement('div');
+          vh.className = 'u-notes-v';
+          vh.textContent = line;
+          nt.appendChild(vh);
+          return;
+        }
+        line = line.replace(/^\s*[-•·*]\s*/, '').trim();
+        if (!line) return;
+        var li = document.createElement('div');
+        li.className = 'u-notes-i';
+        li.textContent = line;
+        nt.appendChild(li);
+      });
+      return nt.childNodes.length > 1 ? nt : null;
+    }
     if (st === 'checking') {
       updTitle.textContent = '检查更新';
       updMsg.textContent = '正在检查更新…';
@@ -3412,29 +3444,15 @@
       updNext = b;
       updTitle.textContent = '发现新版本 v' + b;
       updMsg.innerHTML = '';
-      updMsg.appendChild(document.createTextNode('当前版本 v' + a + '，新版本 '));
+      updMsg.appendChild(document.createTextNode('当前版本 v' + a + '，最新版本 '));
       var bb = document.createElement('b');
       bb.textContent = 'v' + b;
       updMsg.appendChild(bb);
+      updMsg.appendChild(document.createTextNode(
+        updVers.length > 1 ? '（落后 ' + updVers.length + ' 个版本）' : ''));
       updMsg.appendChild(document.createTextNode(' 已发布，是否现在更新？'));
-      if (c) {
-        /* v5.9：服务器 latest 接口带来的更新内容（notes_b64 解码后每行一条） */
-        var nt = document.createElement('div');
-        nt.className = 'u-notes';
-        var nh = document.createElement('div');
-        nh.className = 'u-notes-h';
-        nh.textContent = '更新内容：';
-        nt.appendChild(nh);
-        String(c).split(/\r?\n/).forEach(function (line) {
-          line = line.replace(/^\s*[-•·]\s*/, '').trim();
-          if (!line) return;
-          var li = document.createElement('div');
-          li.className = 'u-notes-i';
-          li.textContent = line;
-          nt.appendChild(li);
-        });
-        if (nt.childNodes.length > 1) updMsg.appendChild(nt);
-      }
+      var notesNode = updNotesNode();
+      if (notesNode) updMsg.appendChild(notesNode);
       var tip = document.createElement('div');
       tip.className = 'u-dim';
       tip.textContent = '更新只替换程序文件，不会动你的 unitconv.json（单位词典）和表格数据。';

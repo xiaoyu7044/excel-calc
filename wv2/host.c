@@ -1452,7 +1452,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.22"
+#define APP_VERSION L"5.23"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -1463,18 +1463,22 @@ static void dict_send(void) {
 
 static void show_panel(void);
 
+/* v5.23：更新内容改为累加——宿主把当前版本号作为 ?from= 附带查询，
+   服务器返回“当前版本之后到最新”所有版本的更新内容（每版一个 vX.Y 标题行）。
+   按从 5.6 起全部历史算约 2500 字，8192 留足余量、保证整段显示不截断。 */
+#define UPD_NOTES_MAX 8192
 typedef struct {
     wchar_t ver[32];
     wchar_t url[1024];
     wchar_t sha[80];
-    wchar_t notes[1024];   /* v5.9：该版本更新内容（来自 /latest 的 notes_b64） */
+    wchar_t notes[UPD_NOTES_MAX];   /* v5.9：更新内容（来自 /latest 的 notes_b64；v5.23 起为跨版本累加） */
 } UpdInfo;
 static UpdInfo g_upd;
 static int g_upd_have = 0;
 static int g_upd_busy = 0;
 static wchar_t g_upd_err[256];
 static int g_upd_show_on = 0;
-static wchar_t g_upd_st[32], g_upd_sa[200], g_upd_sb[100], g_upd_notes[1024];
+static wchar_t g_upd_st[32], g_upd_sa[200], g_upd_sb[100], g_upd_notes[UPD_NOTES_MAX];
 
 static void upd_copy(wchar_t *dst, size_t cap, const wchar_t *src) {
     if (!cap) return;
@@ -1507,11 +1511,11 @@ static void upd_push(const wchar_t *st, const wchar_t *a, const wchar_t *b) {
     upd_copy(g_upd_sa, 200, a ? a : L"");
     upd_copy(g_upd_sb, 100, b ? b : L"");
     g_upd_show_on = 1;
-    wchar_t ea[512], eb[512], ec[2600], js[4400];
+    static wchar_t ea[512], eb[512], ec[UPD_NOTES_MAX * 6 + 16], js[UPD_NOTES_MAX * 6 + 1024];
     js_esc_w(g_upd_sa, ea, 512);
     js_esc_w(g_upd_sb, eb, 512);
-    js_esc_w(!wcscmp(st, L"available") ? g_upd_notes : L"", ec, 2600);
-    swprintf(js, 4400, L"window.__upd && window.__upd('%ls','%ls','%ls','%ls')", g_upd_st, ea, eb, ec);
+    js_esc_w(!wcscmp(st, L"available") ? g_upd_notes : L"", ec, UPD_NOTES_MAX * 6 + 16);
+    swprintf(js, UPD_NOTES_MAX * 6 + 1024, L"window.__upd && window.__upd('%ls','%ls','%ls','%ls')", g_upd_st, ea, eb, ec);
     webview_exec(js);
 }
 
@@ -1686,13 +1690,27 @@ static void to_hex(const unsigned char *in, DWORD n, wchar_t *out) {
     out[n * 2] = 0;
 }
 
+/* 更新检查地址：附带当前版本号 ?from=X，让服务器只返回“落后”的那些版本的更新内容 */
+static void upd_latest_url(wchar_t *out, size_t cap) {
+    wchar_t sep = wcschr(UPD_LATEST_URL, L'?') ? L'&' : L'?';
+    swprintf(out, cap, L"%ls%lcfrom=%ls", UPD_LATEST_URL, sep, APP_VERSION);
+}
+
 static DWORD WINAPI upd_check_thread(LPVOID arg) {
     int manual = (int)(INT_PTR)arg;
-    char buf[4096];
+    static char buf[49152];
+    static wchar_t nb64[65536];
     UpdInfo tmp;
     memset(&tmp, 0, sizeof(tmp));
     wchar_t szw[32], skip[32], snooze[32], today[32];
-    int n = http_get_text(UPD_LATEST_URL, buf, sizeof(buf));
+    wchar_t uurl[1200];
+    if (!UPD_LATEST_URL[0]) {
+        upd_copy(g_upd_err, 256, L"此版本未配置更新服务器");
+        if (g_app) PostMessageW(g_app, WM_APP_UPD, manual ? 11 : 10, 0);
+        return 0;
+    }
+    upd_latest_url(uurl, 1200);
+    int n = http_get_text(uurl, buf, sizeof(buf));
     if (n <= 0) {
         upd_copy(g_upd_err, 256, L"无法连接更新服务器，请检查网络");
         if (g_app) PostMessageW(g_app, WM_APP_UPD, manual ? 11 : 10, 0);
@@ -1706,12 +1724,11 @@ static DWORD WINAPI upd_check_thread(LPVOID arg) {
         return 0;
     }
     {
-        wchar_t nb64[2048];
-        if (txt_field(buf, "notes_b64=", nb64, 2048)) {
+        if (txt_field(buf, "notes_b64=", nb64, 65536)) {
             size_t blen = 0;
             unsigned char *raw = b64_decode(nb64, &blen);
             if (raw) {
-                int nw = MultiByteToWideChar(CP_UTF8, 0, (const char *)raw, (int)blen, tmp.notes, 1023);
+                int nw = MultiByteToWideChar(CP_UTF8, 0, (const char *)raw, (int)blen, tmp.notes, UPD_NOTES_MAX - 1);
                 tmp.notes[nw > 0 ? nw : 0] = 0;
                 free(raw);
             }
@@ -4613,7 +4630,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int manual = (int)lp;
             g_upd_busy = 0;
             g_upd_have = 1;
-            upd_copy(g_upd_notes, 1024, g_upd.notes);
+            upd_copy(g_upd_notes, UPD_NOTES_MAX, g_upd.notes);
             upd_push(L"available", APP_VERSION, g_upd.ver);
             if (manual) {
                 show_panel();
@@ -4923,7 +4940,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.22");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.23");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
