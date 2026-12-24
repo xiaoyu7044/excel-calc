@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.17</title>
+<title>Excel 计算器 v5.18</title>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -377,7 +377,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.17">表格</span>
+  <span id="title" title="Excel 计算器 v5.18">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -3261,7 +3261,7 @@
           '</div></div>' +
           '<div class="hp-scap"><b>1</b>在底栏输入算式，结果边输边出 <b>2</b>按 Enter 出结果并复制</div>' +
           '<div class="hp-cards" style="margin-top:8px">' + card('sqrt(16)', '4') + card('C(10,3)', '120') + card('(2+3)*1000', '5000') + card('1,234.56*2', '2469.12') + '</div>' +
-          '<div class="hp-note">运算符 <b>+ - * / ^ ( )</b> · 百分号 <b>%</b> · 阶乘 <b>!</b> · 常量 <b>pi e</b> · 科学计数 <b>1e3</b><br>函数 <b>sqrt sin cos tan sind cosd tand asin acos atan asind acosd atand ln log exp abs round mod min max</b></div>';
+          '<div class="hp-note">运算符 <b>+ - * / ^ ( )</b> · 百分号 <b>%</b> · 阶乘 <b>!</b> · 常量 <b>pi e</b> · 科学计数 <b>1e3</b><br>函数 <b>sqrt sin cos tan sind cosd tand asin acos atan asind acosd atand ln log exp abs round mod min max</b><br><b>角度/弧度</b>：sin cos tan 用弧度，sind cosd tand 用角度（<b>sind(30)</b> = 0.5）；asin acos atan 返回弧度，asind acosd atand 返回角度（<b>asind(0.5)</b> = 30）。也可手写 <b>sin(30*pi/180)</b>。</div>';
       } else if (helpTab === 1) {
         var tabs = cats.map(function (c, i) {
           return '<button type="button" class="hp-tab' + (i === helpCat ? ' on' : '') + '" data-cat="' + i + '">' + helpEsc(c.name) + '</button>';

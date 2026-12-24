@@ -3,7 +3,7 @@
 Windows 任务栏上的算式条 + 随手可开的表格面板。  
 A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
 
-- 下载 / Download: [ExcelCalc-v5.17.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
+- 下载 / Download: [ExcelCalc-v5.18.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
 - 许可证 / License: [MIT](LICENSE)
 
 ## 功能特性
@@ -14,7 +14,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 - 跟随系统深浅色主题与强调色（任务栏、输入框、面板同步换色）
 - 输入算式回车即算（按 `=` 也直接出结果），结果自动复制到剪贴板
 - 边输入边预览结果（停顿 0.15 秒即出），出错按回车显示具体原因（如「括号未闭合」「除以 0」「未知函数 xxx」）
-- 支持 `+ - * / % ^ ( )`、`sqrt sin cos tan sind cosd tand asin acos atan abs ln log log10 exp floor ceil round mod pow min max`、`pi`、`e`；多参数函数如 `min(3,1,2)`、`round(x,2)`、`log(8,2)`，另有阶乘 `5!`、组合 `C(n,k)`、排列 `P(n,k)` 和上次结果 `ans`（如 `ans*2`）
+- 支持 `+ - * / % ^ ( )`、`sqrt sin cos tan sind cosd tand asin acos atan abs ln log log10 exp floor ceil round mod pow min max`、`pi`、`e`；`sin/cos/tan` 用弧度，`sind/cosd/tand` 用角度（`sind(30)` = 0.5）；`asin/acos/atan` 返回弧度，`asind/acosd/atand` 返回角度。多参数函数如 `min(3,1,2)`、`round(x,2)`、`log(8,2)`，另有阶乘 `5!`、组合 `C(n,k)`、排列 `P(n,k)` 和上次结果 `ans`（如 `ans*2`）
 - 百分比按计算器语义：`200*15%` = 30、`200+10%` = 220、`200-10%` = 180、`10%` = 0.1；取模用 `mod(a,b)`
 - 连算：出结果后直接输入 `+5` / `*2` / `/3` 会接着上次结果算；输入框为空按回车把上次结果填回
 - 计算历史：输入框 ↑/↓ 翻看上次算过的算式，或右键菜单「历史记录」点选填回（保存最近 20 条，重启保留）
@@ -51,7 +51,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 ## 安装使用
 
-1. 解压发布包 `ExcelCalc-v5.17.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
+1. 解压发布包 `ExcelCalc-v5.18.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
 2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
 3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
 
