@@ -25,7 +25,7 @@ x86_64-w64-mingw32-gcc -O2 -mwindows -D_WIN32_WINNT=0x0A00 \
   "${UPD_FLAGS[@]}" \
   -I "$INC" \
   -o "$OUT" host.c icon_res.o \
-  -lgdi32 -lmsimg32 -luser32 -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -lcomdlg32 -lwinhttp -lbcrypt -lm -static
+  -lgdi32 -lmsimg32 -luser32 -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -lcomdlg32 -lwinhttp -lbcrypt -ldbghelp -lm -static
 rm -f icon_res.o
 
 echo "== 3. 同步 Loader =="

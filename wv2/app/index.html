@@ -2,7 +2,38 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.25</title>
+<title>Excel 计算器 v5.26</title>
+<script>
+/* v5.26：页面脚本错误 → 宿主写入本地诊断日志（page-log| 消息，宿主去重限流在下面做） */
+(function () {
+  var sent = 0, seen = {};
+  function post(s) {
+    try {
+      if (sent >= 50 || seen[s]) return;
+      seen[s] = 1; sent++;
+      var wv = window.chrome && window.chrome.webview;
+      if (wv && wv.postMessage) wv.postMessage('page-log|' + s);
+    } catch (e) {}
+  }
+  window.addEventListener('error', function (e) {
+    try {
+      if (!e) return;
+      var t = e.target;
+      if (t && t !== window && t.tagName) { post('资源加载失败: ' + (t.src || t.href || t.tagName)); return; }
+      var loc = (e.filename || '') + ':' + (e.lineno || 0) + ':' + (e.colno || 0);
+      var st = e.error && e.error.stack ? '\n' + String(e.error.stack).split('\n').slice(0, 6).join('\n') : '';
+      post('JS错误: ' + (e.message || '未知错误') + ' @ ' + loc + st);
+    } catch (x) {}
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) {
+    try {
+      var r = e && e.reason;
+      var txt = r && r.stack ? String(r.stack) : String(r);
+      post('未处理的 Promise 错误: ' + txt.split('\n').slice(0, 6).join('\n'));
+    } catch (x) {}
+  });
+})();
+</script>
 <!-- Luckysheet 样式（全部本地资源，无 CDN） -->
 <link rel="stylesheet" href="css/luckysheet.css">
 <link rel="stylesheet" href="plugins/css/pluginsCss.css">
@@ -381,7 +412,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.25">表格</span>
+  <span id="title" title="Excel 计算器 v5.26">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -3499,7 +3530,8 @@
     var h = window.chrome && window.chrome.webview;
     if (h && h.postMessage) h.postMessage(m);
   }
-  function updClose() { updMask.classList.remove('on'); }
+  /* v5.26：关闭弹窗即通知宿主“这条提示已处理”，宿主不再保留待重放状态 */
+  function updClose() { updPost('upd-dismiss'); updMask.classList.remove('on'); }
   function updBtn(label, cls, fn) {
     var b = document.createElement('button');
     b.type = 'button';

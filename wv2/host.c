@@ -33,6 +33,13 @@
 #include "WebView2.h"
 #include <winhttp.h>
 #include <bcrypt.h>
+#include <dbghelp.h>
+
+/* v5.26 诊断日志/上报（定义在后，供早期函数前向声明） */
+static void diag_log(const wchar_t *fmt, ...);
+static void diag_open_logs(void);
+static void diag_send_manual(void);
+
 
 /* ---------------- 常量 ---------------- */
 #define BAR_H 34
@@ -50,6 +57,8 @@
 #define IDM_CHECK_UPD 3005
 #define IDM_HELP 3006
 #define IDM_EDIT_DICT 3007   /* 编辑单位词典（UnitConvEditor.exe / unitconv.json） */
+#define IDM_OPEN_LOGS 3008   /* v5.26：打开本地诊断日志目录 */
+#define IDM_SEND_DIAG 3009   /* v5.26：发送诊断信息（用户确认后才上传） */
 /* 设置子菜单：显示行数 / 字号 / 底栏位置 */
 #define IDM_ROWS_1 3101
 #define IDM_ROWS_2 3102
@@ -1316,6 +1325,8 @@ static void do_save_pending(void) {
         save_err_text(err, errbuf, 200);
         swprintf(msg, 900, L"保存失败：%ls（%ls）", errbuf, file);
     }
+    if (ok) diag_log(L"保存成功(%ls)：%ls", is_csv ? L"csv" : L"xlsx", file);
+    else diag_log(L"保存失败(err=%lu)：%ls", (unsigned long)err, file);
     save_feedback(ok, msg);
 }
 
@@ -1362,12 +1373,14 @@ static void do_open_path(const wchar_t *file, int via_page) {
     HANDLE f = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) {
+        diag_log(L"打开失败（无法读取，err=%lu）：%ls", (unsigned long)GetLastError(), file);
         open_feedback(0, L"无法读取文件（可能被占用、无权限或已删除）");
         return;
     }
     LARGE_INTEGER sz;
     if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 20LL * 1024 * 1024) {
         CloseHandle(f);
+        diag_log(L"打开失败（文件为空或过大）：%ls", file);
         open_feedback(0, L"文件为空或超过 20MB，暂不支持");
         return;
     }
@@ -1418,6 +1431,7 @@ static void do_open_path(const wchar_t *file, int via_page) {
             free(wm);
         }
     }
+    diag_log(L"打开文件(%ls)：%ls", sent ? L"就绪" : L"退路脚本", file);
     if (!sent) {
         /* 退路：老写法（直接 ExecuteScript 一段脚本）。缓冲按实际长度算，避免文件名很长时越界。 */
         wchar_t escn[600];
@@ -1526,7 +1540,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.25"
+#define APP_VERSION L"5.26"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -1581,15 +1595,22 @@ static void js_esc_w(const wchar_t *src, wchar_t *dst, size_t cap) {
 }
 
 static void upd_push(const wchar_t *st, const wchar_t *a, const wchar_t *b) {
-    upd_copy(g_upd_st, 32, st);
-    upd_copy(g_upd_sa, 200, a ? a : L"");
-    upd_copy(g_upd_sb, 100, b ? b : L"");
-    g_upd_show_on = 1;
+    /* v5.26：只有“可重放”的状态才存下来（面板闲置释放 WebView 后重开时重显）；
+       latest / error / checking 属于一次性提示，推完就清掉，重开面板不再重放。 */
+    int replay = !wcscmp(st, L"available") || !wcscmp(st, L"downloading") || !wcscmp(st, L"extracting");
+    if (replay) {
+        upd_copy(g_upd_st, 32, st);
+        upd_copy(g_upd_sa, 200, a ? a : L"");
+        upd_copy(g_upd_sb, 100, b ? b : L"");
+        g_upd_show_on = 1;
+    } else {
+        g_upd_show_on = 0;
+    }
     static wchar_t ea[512], eb[512], ec[UPD_NOTES_MAX * 6 + 16], js[UPD_NOTES_MAX * 6 + 1024];
-    js_esc_w(g_upd_sa, ea, 512);
-    js_esc_w(g_upd_sb, eb, 512);
+    js_esc_w(a ? a : L"", ea, 512);
+    js_esc_w(b ? b : L"", eb, 512);
     js_esc_w(!wcscmp(st, L"available") ? g_upd_notes : L"", ec, UPD_NOTES_MAX * 6 + 16);
-    swprintf(js, UPD_NOTES_MAX * 6 + 1024, L"window.__upd && window.__upd('%ls','%ls','%ls','%ls')", g_upd_st, ea, eb, ec);
+    swprintf(js, UPD_NOTES_MAX * 6 + 1024, L"window.__upd && window.__upd('%ls','%ls','%ls','%ls')", st, ea, eb, ec);
     webview_exec(js);
 }
 
@@ -1601,6 +1622,415 @@ static void upd_push_stored(void) {
     upd_copy(b, 100, g_upd_sb);
     upd_push(st, a, b);
 }
+
+
+/* ==== DIAG LOGGING (START) ==== */
+/* v5.26 诊断：本地日志（%LOCALAPPDATA%\ExcelCalc\logs）、崩溃转储与上报（用户同意后才发）
+   - 日志 ExcelCalc.log：滚动保留 3 份（.log/.1/.2），每份 512KB 上限
+   - 崩溃：SetUnhandledExceptionFilter → crash-last.dmp（MiniDumpNormal，不含内存内容）+ crash-last.txt
+   - 上报：POST 到更新地址的 /error 端点（由 APP_UPDATE_URL 推导；未注入更新地址则不发送）
+   - 「上次是否正常退出」用 running.flag 判定：启动时存在即上次异常退出，询问后删除 */
+#define DIAG_LOG_MAX   (512 * 1024)
+#define DIAG_TAIL_MAX  (48 * 1024)
+#define DIAG_ROT       2
+
+static wchar_t g_diag_dir[MAX_PATH + 80];
+static wchar_t g_diag_log[MAX_PATH + 96];
+static wchar_t g_diag_flag[MAX_PATH + 96];
+static wchar_t g_diag_ctxt[MAX_PATH + 96];
+static wchar_t g_diag_cdmp[MAX_PATH + 96];
+static int g_diag_ok = 0;
+static int g_diag_prev_abnormal = 0;
+static volatile LONG g_diag_sending = 0;
+static CRITICAL_SECTION g_diag_cs;
+
+static void diag_ts(wchar_t *out, int cap) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    swprintf(out, (size_t)cap, L"%04d-%02d-%02d %02d:%02d:%02d.%03d",
+             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+}
+
+static void diag_rotate(void) {
+    wchar_t a[MAX_PATH + 112], b[MAX_PATH + 112];
+    swprintf(a, MAX_PATH + 112, L"%ls.%d", g_diag_log, DIAG_ROT);
+    DeleteFileW(a);
+    for (int i = DIAG_ROT - 1; i >= 1; i--) {
+        swprintf(a, MAX_PATH + 112, L"%ls.%d", g_diag_log, i);
+        swprintf(b, MAX_PATH + 112, L"%ls.%d", g_diag_log, i + 1);
+        MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING);
+    }
+    swprintf(b, MAX_PATH + 112, L"%ls.1", g_diag_log);
+    MoveFileExW(g_diag_log, b, MOVEFILE_REPLACE_EXISTING);
+}
+
+/* 原始追加（不拿锁、不分配内存：崩溃处理器里也能调用） */
+static void diag_append_raw(const wchar_t *text) {
+    if (!g_diag_ok || !g_diag_log[0] || !text) return;
+    HANDLE f = CreateFileW(g_diag_log, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER sz;
+    sz.QuadPart = 0;
+    int need_bom = 0;
+    if (GetFileSizeEx(f, &sz)) {
+        if (sz.QuadPart > DIAG_LOG_MAX) {
+            CloseHandle(f);
+            diag_rotate();
+            f = CreateFileW(g_diag_log, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (f == INVALID_HANDLE_VALUE) return;
+            need_bom = 1;
+        } else if (sz.QuadPart == 0) {
+            need_bom = 1;
+        }
+    }
+    if (need_bom) { DWORD w; WriteFile(f, "\xEF\xBB\xBF", 3, &w, NULL); }
+    char u[8192];
+    int m = WideCharToMultiByte(CP_UTF8, 0, text, -1, u, (int)sizeof(u), NULL, NULL);
+    if (m > 1) { DWORD w; WriteFile(f, u, (DWORD)(m - 1), &w, NULL); }
+    CloseHandle(f);
+}
+
+static void diag_write(const wchar_t *line) {
+    if (!g_diag_ok) return;
+    EnterCriticalSection(&g_diag_cs);
+    diag_append_raw(line);
+    LeaveCriticalSection(&g_diag_cs);
+}
+
+static void diag_log(const wchar_t *fmt, ...) {
+    if (!g_diag_ok) return;
+    wchar_t msg[2048], line[2140], ts[48];
+    va_list ap;
+    va_start(ap, fmt);
+    vswprintf(msg, 2048, fmt, ap);
+    va_end(ap);
+    msg[2047] = 0;
+    diag_ts(ts, 48);
+    swprintf(line, 2140, L"%ls %ls\r\n", ts, msg);
+    diag_write(line);
+}
+
+static LONG WINAPI diag_crash_filter(EXCEPTION_POINTERS *ep) {
+    wchar_t ts[48], line[512];
+    char info[1024];
+    diag_ts(ts, 48);
+    DWORD code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0;
+    void *addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : NULL;
+    swprintf(line, 512, L"%ls 崩溃：异常码 0x%08lX 地址 %p（本机已保存 crash-last.dmp）\r\n",
+             ts, (unsigned long)code, addr);
+    diag_append_raw(line);
+    if (!g_diag_ok) return EXCEPTION_EXECUTE_HANDLER;
+    int dmp_ok = 0;
+    HANDLE f = CreateFileW(g_diag_cdmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        MINIDUMP_EXCEPTION_INFORMATION mei;
+        memset(&mei, 0, sizeof(mei));
+        mei.ThreadId = GetCurrentThreadId();
+        mei.ExceptionPointers = ep;
+        mei.ClientPointers = FALSE;
+        if (MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f, MiniDumpNormal,
+                              ep ? &mei : NULL, NULL, NULL)) dmp_ok = 1;
+        CloseHandle(f);
+    }
+    HANDLE c = CreateFileW(g_diag_ctxt, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (c != INVALID_HANDLE_VALUE) {
+        int L = _snprintf(info, sizeof(info),
+                          "time=%ls\r\nversion=%ls\r\ncode=0x%08lX\r\naddr=%p\r\ndump=%s\r\n",
+                          ts, APP_VERSION, (unsigned long)code, addr, dmp_ok ? "crash-last.dmp" : "(failed)");
+        if (L > 0) { DWORD w; WriteFile(c, info, (DWORD)L, &w, NULL); }
+        CloseHandle(c);
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+/* 由 APP_UPDATE_URL 推导上报地址：.../latest → .../error（开源源码不内置站点地址） */
+static void diag_error_url(wchar_t *out, int cap) {
+    out[0] = 0;
+    const wchar_t *base = APP_UPDATE_URL;
+    if (!base || !base[0]) return;
+    wcsncpy(out, base, (size_t)cap - 1);
+    out[cap - 1] = 0;
+    int n = (int)wcslen(out);
+    if (n > 6 && !wcscmp(out + n - 6, L"latest")) wcscpy(out + n - 6, L"error");
+    else out[0] = 0;
+}
+
+/* 转成 JSON 字符串转义后的 UTF-8（malloc 返回，调用方 free） */
+static char *diag_jesc(const wchar_t *s) {
+    if (!s) s = L"";
+    int wl = (int)wcslen(s);
+    int un = WideCharToMultiByte(CP_UTF8, 0, s, wl, NULL, 0, NULL, NULL);
+    if (un < 0) un = 0;
+    char *raw = (char *)malloc((size_t)un + 1);
+    char *out = (char *)malloc((size_t)un * 6 + 1);
+    if (!raw || !out) { free(raw); free(out); return NULL; }
+    WideCharToMultiByte(CP_UTF8, 0, s, wl, raw, un, NULL, NULL);
+    raw[un] = 0;
+    size_t o = 0;
+    for (int i = 0; i < un; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (c == '"' || c == '\\') { out[o++] = '\\'; out[o++] = (char)c; }
+        else if (c == '\n') { out[o++] = '\\'; out[o++] = 'n'; }
+        else if (c == '\r') { out[o++] = '\\'; out[o++] = 'r'; }
+        else if (c == '\t') { out[o++] = '\\'; out[o++] = 't'; }
+        else if (c < 0x20) { o += (size_t)snprintf(out + o, 7, "\\u%04x", (unsigned)c); }
+        else out[o++] = (char)c;
+    }
+    out[o] = 0;
+    free(raw);
+    return out;
+}
+
+/* 读取日志尾部（最多 DIAG_TAIL_MAX 字节，从行边界开始）：返回 malloc 的宽串 */
+static wchar_t *diag_read_tail(void) {
+    HANDLE f = CreateFileW(g_diag_log, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER sz;
+    sz.QuadPart = 0;
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0) { CloseHandle(f); return NULL; }
+    long long start = sz.QuadPart > DIAG_TAIL_MAX ? sz.QuadPart - DIAG_TAIL_MAX : 0;
+    LARGE_INTEGER li;
+    li.QuadPart = start;
+    SetFilePointerEx(f, li, NULL, FILE_BEGIN);
+    DWORD n = (DWORD)(sz.QuadPart - start);
+    char *buf = (char *)malloc((size_t)n + 1);
+    DWORD got = 0;
+    if (!buf || !ReadFile(f, buf, n, &got, NULL)) { free(buf); CloseHandle(f); return NULL; }
+    CloseHandle(f);
+    buf[got] = 0;
+    DWORD off = 0;
+    if (start > 0) {  /* 跳过半个 UTF-8 字符/半行：从第一个换行之后开始 */
+        while (off < got && buf[off] != '\n') off++;
+        if (off < got) off++;
+    }
+    int wn = MultiByteToWideChar(CP_UTF8, 0, buf + off, (int)(got - off), NULL, 0);
+    wchar_t *w = (wn > 0) ? (wchar_t *)malloc((size_t)(wn + 1) * sizeof(wchar_t)) : NULL;
+    if (w) { MultiByteToWideChar(CP_UTF8, 0, buf + off, (int)(got - off), w, wn); w[wn] = 0; }
+    free(buf);
+    return w;
+}
+
+typedef struct DiagJob { wchar_t *kind; wchar_t *summary; } DiagJob;
+
+static DWORD WINAPI diag_send_thread(LPVOID p) {
+    DiagJob *job = (DiagJob *)p;
+    wchar_t url[1024], err[256];
+    err[0] = 0;
+    int ok = 0;
+    diag_error_url(url, 1024);
+    if (!url[0]) {
+        upd_copy(err, 256, L"未配置上报地址");
+    } else {
+        wchar_t *tail = diag_read_tail();
+        char *jk = diag_jesc(job->kind);
+        char *js = diag_jesc(job->summary);
+        char *jl = diag_jesc(tail ? tail : L"");
+        free(tail);
+        if (!jk || !js || !jl) {
+            upd_copy(err, 256, L"内存不足");
+        } else {
+            size_t cap = strlen(jk) + strlen(js) + strlen(jl) + 256;
+            char *body = (char *)malloc(cap);
+            if (!body) {
+                upd_copy(err, 256, L"内存不足");
+            } else {
+                _snprintf(body, cap, "{\"version\":\"%ls\",\"kind\":\"%s\",\"summary\":\"%s\",\"log\":\"%s\"}",
+                          APP_VERSION, jk, js, jl);
+                body[cap - 1] = 0;
+                URL_COMPONENTS uc;
+                memset(&uc, 0, sizeof(uc));
+                uc.dwStructSize = sizeof(uc);
+                uc.dwHostNameLength = (DWORD)-1;
+                uc.dwUrlPathLength = (DWORD)-1;
+                if (!WinHttpCrackUrl(url, 0, 0, &uc)) {
+                    upd_copy(err, 256, L"上报地址无效");
+                } else {
+                    wchar_t host[256];
+                    size_t hl = uc.dwHostNameLength < 255 ? uc.dwHostNameLength : 255;
+                    memcpy(host, uc.lpszHostName, hl * sizeof(wchar_t));
+                    host[hl] = 0;
+                    wchar_t path[1024];
+                    size_t pl = uc.dwUrlPathLength < 1023 ? uc.dwUrlPathLength : 1023;
+                    memcpy(path, uc.lpszUrlPath, pl * sizeof(wchar_t));
+                    path[pl] = 0;
+                    HINTERNET hs = WinHttpOpen(L"ExcelCalcDiag/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+                    if (!hs) {
+                        upd_copy(err, 256, L"网络初始化失败");
+                    } else {
+                        WinHttpSetTimeouts(hs, 5000, 5000, 10000, 15000);
+                        HINTERNET hc = WinHttpConnect(hs, host, uc.nPort, 0);
+                        HINTERNET hq = hc ? WinHttpOpenRequest(hc, L"POST", path, NULL, WINHTTP_NO_REFERER,
+                                                               WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                                               uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+                                          : NULL;
+                        DWORD blen = (DWORD)strlen(body);
+                        if (hq && WinHttpSendRequest(hq, L"Content-Type: application/json\r\n", (DWORD)-1, body, blen, blen, 0)
+                                && WinHttpReceiveResponse(hq, NULL)) {
+                            DWORD status = 0, sl = sizeof(status);
+                            WinHttpQueryHeaders(hq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                                WINHTTP_HEADER_NAME_BY_INDEX, &status, &sl, WINHTTP_NO_HEADER_INDEX);
+                            ok = (status == 200 || status == 201);
+                            if (!ok) swprintf(err, 256, L"服务器返回 HTTP %lu", (unsigned long)status);
+                        } else if (hq) {
+                            upd_copy(err, 256, L"网络请求失败");
+                        } else if (hc) {
+                            upd_copy(err, 256, L"连接失败");
+                        } else {
+                            upd_copy(err, 256, L"连接失败");
+                        }
+                        if (hq) WinHttpCloseHandle(hq);
+                        if (hc) WinHttpCloseHandle(hc);
+                        WinHttpCloseHandle(hs);
+                    }
+                }
+                free(body);
+            }
+        }
+        free(jk); free(js); free(jl);
+    }
+    diag_log(L"发送诊断信息(%ls)：%ls", job->kind, ok ? L"已发送" : err);
+    wchar_t msg[600];
+    if (ok) swprintf(msg, 600, L"诊断信息已发送，谢谢！");
+    else swprintf(msg, 600, L"诊断信息发送失败：%ls\n\n可稍后在托盘菜单「发送诊断信息」重试；日志目录：%ls", err, g_diag_dir);
+    MessageBoxW(NULL, msg, L"Excel 计算器", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONWARNING) | MB_SETFOREGROUND);
+    free(job->kind); free(job->summary); free(job);
+    InterlockedExchange(&g_diag_sending, 0);
+    return 0;
+}
+
+static void diag_send_async(const wchar_t *kind, const wchar_t *summary) {
+    if (InterlockedCompareExchange(&g_diag_sending, 1, 0) != 0) {
+        MessageBoxW(NULL, L"诊断信息正在发送中，请稍候。", L"Excel 计算器", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    DiagJob *job = (DiagJob *)malloc(sizeof(DiagJob));
+    if (!job) { InterlockedExchange(&g_diag_sending, 0); return; }
+    job->kind = _wcsdup(kind ? kind : L"manual");
+    job->summary = _wcsdup(summary ? summary : L"");
+    if (!job->kind || !job->summary) {
+        free(job->kind); free(job->summary); free(job);
+        InterlockedExchange(&g_diag_sending, 0);
+        return;
+    }
+    HANDLE th = CreateThread(NULL, 0, diag_send_thread, job, 0, NULL);
+    if (th) CloseHandle(th);
+    else {
+        free(job->kind); free(job->summary); free(job);
+        InterlockedExchange(&g_diag_sending, 0);
+    }
+}
+
+static void diag_open_logs(void) {
+    if (g_diag_ok) ShellExecuteW(NULL, L"open", g_diag_dir, NULL, NULL, SW_SHOWNORMAL);
+}
+
+static void diag_send_manual(void) {
+    wchar_t url[1024];
+    diag_error_url(url, 1024);
+    if (!url[0]) {
+        MessageBoxW(NULL, L"当前版本未配置错误上报地址，诊断信息只保存在本机日志目录。", L"Excel 计算器",
+                    MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (MessageBoxW(NULL,
+                    L"发送诊断信息到作者？\n\n将上传：程序版本、最近日志（最多 48 KB，可能包含打开过的文件路径与文件名）。\n不会上传表格内容，崩溃转储只保存在本机。",
+                    L"发送诊断信息", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES) return;
+    diag_log(L"用户手动发送诊断信息");
+    diag_send_async(L"manual", L"用户手动发送诊断信息");
+}
+
+/* 启动时调用：建目录/建锁/装崩溃处理器/写启动记录；返回后 g_diag_prev_abnormal 表示上次异常退出 */
+static void diag_init(void) {
+    InitializeCriticalSection(&g_diag_cs);
+    wchar_t base[MAX_PATH] = L"";
+    DWORD bn = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    wchar_t logsdir[MAX_PATH + 80];
+    if (bn == 0 || bn >= MAX_PATH) {
+        wchar_t b[MAX_PATH * 2];
+        wcsncpy(b, g_exe_dir, MAX_PATH * 2 - 1);
+        b[MAX_PATH * 2 - 1] = 0;
+        int L = (int)wcslen(b);
+        if (L && (b[L - 1] == L'\\' || b[L - 1] == L'/')) b[L - 1] = 0;
+        swprintf(logsdir, MAX_PATH + 80, L"%ls\\logs", b);
+    } else {
+        wchar_t app[MAX_PATH + 32];
+        swprintf(app, MAX_PATH + 32, L"%ls\\ExcelCalc", base);
+        CreateDirectoryW(app, NULL);
+        swprintf(logsdir, MAX_PATH + 80, L"%ls\\logs", app);
+    }
+    CreateDirectoryW(logsdir, NULL);
+    if (GetFileAttributesW(logsdir) == INVALID_FILE_ATTRIBUTES) return;
+    wcsncpy(g_diag_dir, logsdir, MAX_PATH + 79);
+    g_diag_dir[MAX_PATH + 79] = 0;
+    swprintf(g_diag_log, MAX_PATH + 96, L"%ls\\ExcelCalc.log", g_diag_dir);
+    swprintf(g_diag_flag, MAX_PATH + 96, L"%ls\\running.flag", g_diag_dir);
+    swprintf(g_diag_ctxt, MAX_PATH + 96, L"%ls\\crash-last.txt", g_diag_dir);
+    swprintf(g_diag_cdmp, MAX_PATH + 96, L"%ls\\crash-last.dmp", g_diag_dir);
+    g_diag_ok = 1;
+    g_diag_prev_abnormal = (GetFileAttributesW(g_diag_flag) != INVALID_FILE_ATTRIBUTES);
+    HANDLE f = CreateFileW(g_diag_flag, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        char b[64];
+        int L = snprintf(b, sizeof(b), "%lu", (unsigned long)GetCurrentProcessId());
+        DWORD w;
+        if (L > 0) WriteFile(f, b, (DWORD)L, &w, NULL);
+        CloseHandle(f);
+    }
+    SetUnhandledExceptionFilter(diag_crash_filter);
+    OSVERSIONINFOW ov;
+    memset(&ov, 0, sizeof(ov));
+    ov.dwOSVersionInfoSize = sizeof(ov);
+    typedef LONG (WINAPI *RtlGetVersionFn)(PRTL_OSVERSIONINFOW);
+    RtlGetVersionFn rgv = (RtlGetVersionFn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+    if (rgv) rgv(&ov);
+    diag_log(L"==== ExcelCalc v%ls 启动 pid=%lu 系统=%lu.%lu.%lu dpi=%d ====",
+             APP_VERSION, (unsigned long)GetCurrentProcessId(),
+             (unsigned long)ov.dwMajorVersion, (unsigned long)ov.dwMinorVersion,
+             (unsigned long)ov.dwBuildNumber, g_dpi);
+}
+
+static void diag_check_crash_prompt(void) {
+    if (!g_diag_ok || !g_diag_prev_abnormal) return;
+    wchar_t info[1024] = L"";
+    HANDLE f = CreateFileW(g_diag_ctxt, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        char buf[1023];
+        DWORD got = 0;
+        if (ReadFile(f, buf, 1023, &got, NULL) && got > 0) {
+            buf[got] = 0;
+            MultiByteToWideChar(CP_UTF8, 0, buf, (int)got, info, 1023);
+        }
+        CloseHandle(f);
+    }
+    wchar_t msg[1800];
+    if (info[0])
+        swprintf(msg, 1800, L"上次运行时意外退出，已在本机保存崩溃记录和转储。\n\n"
+                             L"是否发送诊断信息（崩溃摘要 + 最近日志）给作者，用于定位问题？\n\n"
+                             L"选「是」发送；选「否」不发送，记录仍保留在日志目录：\n%ls", g_diag_dir);
+    else
+        swprintf(msg, 1800, L"上次运行没有正常退出。\n\n是否发送诊断信息（最近日志）给作者，用于定位问题？\n\n"
+                             L"选「是」发送；选「否」不发送，记录仍保留在日志目录：\n%ls", g_diag_dir);
+    wchar_t summary[1200];
+    if (info[0]) swprintf(summary, 1200, L"上次运行意外退出（崩溃记录如下）\n%ls", info);
+    else upd_copy(summary, 1200, L"上次运行没有正常退出（可能被强制结束或系统关机）");
+    int yes = MessageBoxW(NULL, msg, L"Excel 计算器", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES;
+    DeleteFileW(g_diag_ctxt);
+    if (yes) diag_send_async(L"crash", summary);
+    diag_log(L"上次异常退出：%ls", yes ? L"用户同意已请求发送诊断信息" : L"用户选择不发送");
+}
+
+static void diag_shutdown(void) {
+    if (!g_diag_ok) return;
+    diag_log(L"==== 退出 ====");
+    DeleteFileW(g_diag_flag);
+}
+/* ==== DIAG LOGGING (END) ==== */
 
 static int reg_get_sz(const wchar_t *name, wchar_t *out, DWORD capchars) {
     HKEY k;
@@ -2136,6 +2566,10 @@ out:
 
 static void handle_web_message(const wchar_t *msg) {
     if (!msg) return;
+    if (wcsncmp(msg, L"page-log|", 9) == 0) {
+        if (msg[9]) diag_log(L"[页面] %ls", msg + 9);
+        return;
+    }
     if (!wcscmp(msg, L"uc-get-dict")) {
         dict_send();
         return;
@@ -4731,20 +5165,23 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case 2: PostMessageW(hwnd, WM_CLOSE, 0, 0); break; /* 脚本已启动，主程序退出让位 */
         case 3: /* 下载/校验失败 */
             g_upd_busy = 0;
+            diag_log(L"更新安装失败：%ls", g_upd_err);
             upd_push(L"error", g_upd_err, L"install");
             break;
         case 10: g_upd_busy = 0; break; /* 自动检查失败：静默 */
         case 11: /* 手动检查失败 */
             g_upd_busy = 0;
+            diag_log(L"检查更新失败：%ls", g_upd_err);
             upd_push(L"error", g_upd_err, L"check");
             break;
         case 20: g_upd_busy = 0; break; /* 自动检查：已是最新 */
-        case 21: g_upd_busy = 0; upd_push(L"latest", APP_VERSION, L""); break;
+        case 21: g_upd_busy = 0; diag_log(L"检查更新：已是最新 v%ls", APP_VERSION); upd_push(L"latest", APP_VERSION, L""); break;
         case 22: g_upd_busy = 0; break; /* 已跳过/今日不再提醒 */
         case 30: { /* 发现新版本 */
             int manual = (int)lp;
             g_upd_busy = 0;
             g_upd_have = 1;
+            diag_log(L"发现新版本 v%ls", g_upd.ver);
             upd_copy(g_upd_notes, UPD_NOTES_MAX, g_upd.notes);
             upd_push(L"available", APP_VERSION, g_upd.ver);
             if (manual) {
@@ -4848,6 +5285,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         release_webview();
         if (g_env) { g_env->lpVtbl->Release(g_env); g_env = NULL; }
         if (g_panel) { DestroyWindow(g_panel); g_panel = NULL; }
+        diag_shutdown();
         PostQuitMessage(0);
         return 0;
     }
@@ -5055,7 +5493,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.25");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.26");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -5202,6 +5640,8 @@ static void show_menu(void) {
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, IDM_EDIT_DICT, L"\u7f16\u8f91\u5355\u4f4d\u8bcd\u5178\u2026");
     AppendMenuW(m, MF_STRING, IDM_HELP, L"\u4f7f\u7528\u5e2e\u52a9\uff08\u7b97\u5f0f\u4e0e\u5355\u4f4d\uff09");
+    AppendMenuW(m, MF_STRING, IDM_OPEN_LOGS, L"\u6253\u5f00\u65e5\u5fd7\u76ee\u5f55");
+    AppendMenuW(m, MF_STRING, IDM_SEND_DIAG, L"\u53d1\u9001\u8bca\u65ad\u4fe1\u606f\u2026");
     AppendMenuW(m, MF_STRING, IDM_CHECK_UPD, L"\u68c0\u67e5\u66f4\u65b0");
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"\u9000\u51fa");
     POINT pt;
@@ -5215,6 +5655,8 @@ static void show_menu(void) {
     switch (cmd) {
     case IDM_TOGGLE: toggle_panel(); break;
     case IDM_EDIT_DICT: edit_unit_dict(); break;
+    case IDM_OPEN_LOGS: diag_open_logs(); break;
+    case IDM_SEND_DIAG: diag_send_manual(); break;
     case IDM_HELP: show_help(); break;
     case IDM_AUTOSTART: autostart_set(!autostart_get()); break;
     case IDM_ROWS_1:
@@ -5345,6 +5787,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     enable_dpi_awareness();
     init_dpi();
     init_paths();
+    diag_init();
     cfg_load_monitor();
     cfg_load_pin();
     cfg_load_side();
@@ -5401,6 +5844,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     panel_size_load();
     bar_open();
     tray_add();
+    diag_check_crash_prompt();
     upd_auto_check();
     SetTimer(g_app, TIMER_TICK, 300, NULL);
 
