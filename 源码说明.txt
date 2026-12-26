@@ -1,7 +1,7 @@
-ExcelCalc v5.24 源码说明
+ExcelCalc v5.25 源码说明
 
 本体：Windows 任务栏算式条（纯 Win32 常驻，单文件 C 宿主）+ 内嵌 WebView2 的表格面板（Luckysheet）。
-      工程开源（MIT）：https://github.com/xiaoyu7044/excel-calc ，本包 = 该仓库 v5.24 标签的源码快照，
+      工程开源（MIT）：https://github.com/xiaoyu7044/excel-calc ，本包 = 该仓库 v5.25 标签的源码快照，
       不含 .git、构建产物与第三方大包（Luckysheet / SheetJS / jQuery 的完整源码包及其 .tgz 未附带，
       运行时用的合并文件已在 wv2/app/ 下），开源源码不内置任何更新服务器地址（更新源构建时用
       -DAPP_UPDATE_URL=L"https://..." 或私有文件 wv2/update_url.local 注入，默认构建不启用在线更新）。

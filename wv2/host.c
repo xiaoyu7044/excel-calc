@@ -194,6 +194,7 @@ static CreateEnvFn g_create_env = NULL;
 static HMODULE g_loader = NULL;
 static ICoreWebView2Environment *g_env = NULL;
 static ICoreWebView2Controller *g_controller = NULL;
+static ICoreWebView2Controller2 *g_ctrl2 = NULL; /* 用 DefaultBackgroundColor 避免深色主题下加载闪白 */
 static ICoreWebView2 *g_webview = NULL;
 static ICoreWebView2_19 *g_webview19 = NULL;
 static int g_webview_busy = 0;
@@ -381,10 +382,41 @@ static void bar_colors_from_taskbar(COLORREF l, COLORREF r) {
     g_theme.panel_border = g_theme.dark ? RGB(72, 72, 72) : RGB(200, 200, 200);
 }
 
-/* 抓屏取任务栏底色：在底栏窗口左右两侧各几个点、靠任务栏上下边缘取像素（避开居中图标），
- * 取不到（全屏/隐藏/拖动中）返回 0，配色退回系统主题默认值。 */
+/* 抓屏取任务栏底色：在底栏左右两侧各取若干列、靠任务栏上下边缘的像素（避开中间图标），
+ * 按颜色分桶取占票最多的色块求平均——这样偶发的图标/文字/气泡等杂色像素不会污染结果。
+ * 取不到（全屏/隐藏/拖动中/全是杂色）返回 0，配色退回系统主题默认值。 */
+static int tb_side_color(HDC sdc, const RECT *tr, const int *ys, int startx, int dir,
+                         int lo, int hi, COLORREF *out, int *out_votes) {
+    static int cnt[4096];
+    static long sr[4096], sg[4096], sb[4096];
+    static const int offs[5] = { 3, 6, 10, 15, 22 };
+    int i, j, q, best = -1, bestv = 0;
+    memset(cnt, 0, sizeof(cnt));
+    memset(sr, 0, sizeof(sr)); memset(sg, 0, sizeof(sg)); memset(sb, 0, sizeof(sb));
+    for (i = 0; i < 5; i++) {
+        int x = startx + dir * offs[i];
+        if (x < lo || x > hi) continue;
+        for (j = 0; j < 2; j++) {
+            int y = ys[j];
+            if (y <= tr->top + 1 || y >= tr->bottom - 1) continue;
+            COLORREF c = GetPixel(sdc, x, y);
+            if (c == CLR_INVALID) continue;
+            q = ((GetRValue(c) >> 4) << 8) | ((GetGValue(c) >> 4) << 4) | (GetBValue(c) >> 4);
+            cnt[q]++;
+            sr[q] += GetRValue(c); sg[q] += GetGValue(c); sb[q] += GetBValue(c);
+        }
+    }
+    for (q = 0; q < 4096; q++) if (cnt[q] > bestv) { bestv = cnt[q]; best = q; }
+    if (best < 0 || bestv < 3) return 0;
+    *out = RGB(sr[best] / bestv, sg[best] / bestv, sb[best] / bestv);
+    if (out_votes) *out_votes = bestv;
+    return 1;
+}
+
+/* 抓屏取任务栏底色（左右两侧各一个代表色）；返回 0 表示没采到 */
 static int taskbar_sample_colors(COLORREF *out_l, COLORREF *out_r) {
     if (!g_bar || g_drag_active || !(g_overlay || g_embedded)) return 0;
+    if (!IsWindowVisible(g_bar)) return 0;
     HWND tb = g_taskbar ? g_taskbar : taskbar_for_monitor(g_target_mon);
     if (!tb || !IsWindowVisible(tb)) return 0;
     RECT tr, br;
@@ -393,40 +425,51 @@ static int taskbar_sample_colors(COLORREF *out_l, COLORREF *out_r) {
     HDC sdc = GetDC(NULL);
     if (!sdc) return 0;
     int ys[2] = { tr.top + 4, tr.bottom - 4 };
-    int xl[2] = { br.left - 3, br.left - 7 };
-    int xr[2] = { br.right + 3, br.right + 7 };
-    long lr = 0, lg = 0, lb = 0, rr = 0, rg = 0, rb = 0;
-    int nl = 0, nr = 0, i, j;
-    for (i = 0; i < 2; i++) {
-        for (j = 0; j < 2; j++) {
-            if (xl[i] >= tr.left + 1 && xl[i] < br.left) {
-                COLORREF c = GetPixel(sdc, xl[i], ys[j]);
-                if (c != CLR_INVALID) { lr += GetRValue(c); lg += GetGValue(c); lb += GetBValue(c); nl++; }
-            }
-            if (xr[i] <= tr.right - 2 && xr[i] >= br.right) {
-                COLORREF c = GetPixel(sdc, xr[i], ys[j]);
-                if (c != CLR_INVALID) { rr += GetRValue(c); rg += GetGValue(c); rb += GetBValue(c); nr++; }
-            }
-        }
-    }
+    COLORREF l = 0, r = 0;
+    int vl = 0, vr = 0;
+    int ok_l = tb_side_color(sdc, &tr, ys, br.left, -1, tr.left + 2, br.left - 1, &l, &vl);
+    int ok_r = tb_side_color(sdc, &tr, ys, br.right, +1, br.right, tr.right - 3, &r, &vr);
     ReleaseDC(NULL, sdc);
-    if (nl < 2 && nr < 2) return 0;
-    COLORREF l = nl ? RGB(lr / nl, lg / nl, lb / nl) : RGB(rr / nr, rg / nr, rb / nr);
-    COLORREF r = nr ? RGB(rr / nr, rg / nr, rb / nr) : l;
+    if (!ok_l && !ok_r) return 0;
+    if (ok_l && ok_r) {
+        int d = abs((int)GetRValue(l) - (int)GetRValue(r)) + abs((int)GetGValue(l) - (int)GetGValue(r)) +
+                abs((int)GetBValue(l) - (int)GetBValue(r));
+        if (d > 24) { /* 左右差得多：多半一侧被图标/文字污染，信票数多的一侧 */
+            if (vl >= vr) r = l; else l = r;
+        }
+    } else if (ok_l) r = l; else l = r;
     *out_l = l;
     *out_r = r;
     return 1;
+}
+
+/* 让 WebView2 的默认背景色跟主题一致（不然深色主题下页面加载/切换时会闪白） */
+static void webview_bg_update(void) {
+    if (!g_ctrl2) return;
+    COREWEBVIEW2_COLOR c;
+    c.A = 255;
+    c.R = GetRValue(g_theme.panel_bg);
+    c.G = GetGValue(g_theme.panel_bg);
+    c.B = GetBValue(g_theme.panel_bg);
+    g_ctrl2->lpVtbl->put_DefaultBackgroundColor(g_ctrl2, c);
 }
 
 static int theme_refresh(void) {
     Theme old = g_theme;
     theme_load();
     COLORREF l, r;
-    g_tb_valid = taskbar_sample_colors(&l, &r);
-    if (g_tb_valid) {
+    if (taskbar_sample_colors(&l, &r)) {
         g_tb_l = l;
         g_tb_r = r;
+        g_tb_valid = 1;
         bar_colors_from_taskbar(l, r);
+    } else if (g_tb_valid) {
+        /* 这次没采到（拖动中/任务栏隐藏/全屏覆盖）：只要上次采到的底色与当前系统深浅属于同一类，
+           就继续沿用，避免条的颜色在「采样色 ↔ 默认色」之间来回跳 */
+        COLORREF bg = RGB((GetRValue(g_tb_l) + GetRValue(g_tb_r)) / 2,
+                          (GetGValue(g_tb_l) + GetGValue(g_tb_r)) / 2,
+                          (GetBValue(g_tb_l) + GetBValue(g_tb_r)) / 2);
+        if ((color_lum(bg) < 128) == g_theme.dark) bar_colors_from_taskbar(g_tb_l, g_tb_r);
     }
     if (memcmp(&old, &g_theme, sizeof(Theme)) == 0) return 0;
     brushes_update();
@@ -435,22 +478,14 @@ static int theme_refresh(void) {
         if (g_edit) InvalidateRect(g_edit, NULL, TRUE);
     }
     if (g_panel) InvalidateRect(g_panel, NULL, TRUE);
+    webview_bg_update();
     theme_push_page();
     return 1;
 }
 
-/* 每 3 秒一次的兜底轮询只读一次注册表里的深浅色开关（防漏广播）；变了才做完整刷新
-   （完整刷新还要读强调色、抓屏采样任务栏底色，比较重）。强调色/任务栏底色变化有系统广播单独触发。 */
+/* 每 3 秒一次的兜底轮询：重新读深浅色/强调色并采样任务栏底色（现在采样是分桶取众数，很轻）；
+   平时颜色变了有系统广播，这里兜住漏广播的情况（例如换壁纸后任务栏底色变了）。 */
 static void theme_poll(void) {
-    static DWORD last_light = 0;
-    static int inited = 0;
-    DWORD light = 1;
-    if (!reg_read_dword(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                        L"SystemUsesLightTheme", &light))
-        light = 1;
-    if (inited && light == last_light) return;
-    inited = 1;
-    last_light = light;
     theme_refresh();
 }
 
@@ -1026,6 +1061,7 @@ static void set_mem_level(int low) {
 
 static void release_webview(void) {
     g_page_ready = 0;
+    if (g_ctrl2) { g_ctrl2->lpVtbl->Release(g_ctrl2); g_ctrl2 = NULL; }
     if (g_webview19) { g_webview19->lpVtbl->Release(g_webview19); g_webview19 = NULL; }
     if (g_webview) { g_webview->lpVtbl->Release(g_webview); g_webview = NULL; }
     if (g_controller) {
@@ -1490,7 +1526,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.24"
+#define APP_VERSION L"5.25"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -2335,6 +2371,22 @@ static int ensure_webview(void) {
         set_mem_level(0);
     else
         g_webview19 = NULL;
+    /* 深色主题下 WebView2 默认背景是白的：设成与页面同色，加载/切换时不闪白 */
+    {
+        ICoreWebView2Controller2 *c2 = NULL;
+        if (SUCCEEDED(g_controller->lpVtbl->QueryInterface(g_controller, &IID_ICoreWebView2Controller2, (void **)&c2)) && c2) {
+            g_ctrl2 = c2;
+            webview_bg_update();
+        }
+    }
+    /* 页面脚本运行前就写好宿主主题（页面首帧直接是对的主题，不用等 get-theme 回来） */
+    {
+        wchar_t js[220];
+        swprintf(js, 220, L"(function(){var t={dark:%d,accent:\"#%02x%02x%02x\"};window.__EC_HOST_THEME=t;"
+                 L"try{document.documentElement.setAttribute('data-theme',t.dark?'dark':'light')}catch(e){}})();",
+                 g_theme.dark, GetRValue(g_theme.accent), GetGValue(g_theme.accent), GetBValue(g_theme.accent));
+        g_webview->lpVtbl->AddScriptToExecuteOnDocumentCreated(g_webview, js, NULL);
+    }
     {
         EventRegistrationToken tok;
         memset(&tok, 0, sizeof(tok));
@@ -5003,7 +5055,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.24");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.25");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
