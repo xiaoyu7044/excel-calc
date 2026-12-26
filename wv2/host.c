@@ -2030,6 +2030,20 @@ static void diag_shutdown(void) {
     diag_log(L"==== 退出 ====");
     DeleteFileW(g_diag_flag);
 }
+
+/* 诊断自检：--crash-test 让程序在确认后真的崩一次，用来验证崩溃转储与下次启动的询问
+   仅当命令行带 --crash-test（有确认框）或 --crash-test-now（无确认，自动化测试用）时才会进入 */
+static void diag_self_crash_test(int noask) {
+    if (!noask) {
+        if (MessageBoxW(NULL,
+                        L"将模拟一次程序崩溃，用来测试诊断功能（程序随后会立即退出）。\n\n"
+                        L"崩溃记录会保存在本机日志目录；再次启动 Excel 计算器时会弹出「是否发送诊断信息」。\n\n确定继续？",
+                        L"Excel 计算器 · 崩溃测试", MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) != IDYES) return;
+    }
+    diag_log(L"用户通过 --crash-test 触发模拟崩溃");
+    Sleep(300);
+    RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, NULL);
+}
 /* ==== DIAG LOGGING (END) ==== */
 
 static int reg_get_sz(const wchar_t *name, wchar_t *out, DWORD capchars) {
@@ -5759,9 +5773,16 @@ static void init_dpi(void) {
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdShow) {
     (void)hPrev; (void)lpCmdLine; (void)nCmdShow;
     g_hinst = hInst;
+    const wchar_t *cmdline = GetCommandLineW();
+    int crash_test_now = wcsstr(cmdline, L"--crash-test-now") != NULL;
+    int crash_test = crash_test_now || wcsstr(cmdline, L"--crash-test") != NULL;
 
     HANDLE mtx = CreateMutexW(NULL, TRUE, L"ExcelCalcSingleInstance");
-    if (mtx && GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (mtx && GetLastError() == ERROR_ALREADY_EXISTS && crash_test) {
+        /* 崩溃测试：先让正在运行的实例正常退出，免得它的退出清理把测试用的 running.flag 删掉 */
+        HWND old = FindWindowW(L"ExcelCalcApp", NULL);
+        if (old) { PostMessageW(old, WM_CLOSE, 0, 0); Sleep(1500); }
+    } else if (mtx && GetLastError() == ERROR_ALREADY_EXISTS) {
         /* 已有实例常驻：若不提示，用户会以为自己启动的是新解压的这份，看到的却是旧进程的窗口 */
         wchar_t oldpath[MAX_PATH * 2] = L"（未能读取路径）";
         HWND existing = FindWindowW(L"ExcelCalcBar", NULL);
@@ -5788,6 +5809,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     init_dpi();
     init_paths();
     diag_init();
+    if (crash_test) { diag_self_crash_test(crash_test_now); return 0; }
     cfg_load_monitor();
     cfg_load_pin();
     cfg_load_side();
