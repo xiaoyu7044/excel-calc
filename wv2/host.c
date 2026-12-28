@@ -2145,7 +2145,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.30"
+#define APP_VERSION L"5.31"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -2160,10 +2160,29 @@ static void show_panel(void);
    服务器返回“当前版本之后到最新”所有版本的更新内容（每版一个 vX.Y 标题行）。
    按从 5.6 起全部历史算约 2500 字，8192 留足余量、保证整段显示不截断。 */
 #define UPD_NOTES_MAX 8192
+/* v5.31：更新包验签公钥（RSA-2048，PKCS#1 v1.5 + SHA-256）。
+   私钥只在发布者本机，服务器只存每个包的签名；有了这把公钥，
+   就算更新服务器被入侵、无法拿出对应私钥签出的包，客户端也不会安装。
+   仅用于验证官方更新包，不涉及任何秘密。 */
+#ifndef APP_UPD_PUBKEY_MOD
+#define APP_UPD_PUBKEY_MOD L"c04d8ea0ec57bf0c1e10648036c38f999603b82ab81349588131c843494882db" \
+    L"55424b4a68228d284a59d19cf9196f6452fd137ae6fe2b520ee92d189d202d13" \
+    L"7c6197542bb1b6cee06817721343cc0cd44b1c21dafd882d6b004e258385b1b9" \
+    L"5143ee384d365c162c8c9372bc6167bd92f317f9cf9d5536af1dad1fe37ae2b5" \
+    L"548d3daeb83b02d4e61df26ce2b6ddaaf7978ad695b82262b6d44ad6f933b71e" \
+    L"3614e7cde3bcd8472724aa00577a50a593e104a13226396a46d0e173a3d62824" \
+    L"b2e1c1420e9a941c16e3dfaa8268ebe4d71daa49e38a00193bc8fe372681e978" \
+    L"e8b6410f8581deee7a36ad4e0b0f55c1b0ceaad141f46438c03a75cc3230a4cb"
+#endif
+#ifndef APP_UPD_PUBKEY_EXP
+#define APP_UPD_PUBKEY_EXP L"010001"
+#endif
+#define UPD_SIG_HEX_LEN 512
 typedef struct {
     wchar_t ver[32];
     wchar_t url[1024];
     wchar_t sha[80];
+    wchar_t sig[UPD_SIG_HEX_LEN + 8];   /* v5.31：安装包签名（/latest 的 sig=，512 位 hex） */
     wchar_t notes[UPD_NOTES_MAX];   /* v5.9：更新内容（来自 /latest 的 notes_b64；v5.23 起为跨版本累加） */
 } UpdInfo;
 static UpdInfo g_upd;
@@ -2849,6 +2868,96 @@ static void to_hex(const unsigned char *in, DWORD n, wchar_t *out) {
     out[n * 2] = 0;
 }
 
+static int upd_hex_nibble(wchar_t c) {
+    if (c >= L'0' && c <= L'9') return (int)(c - L'0');
+    if (c >= L'a' && c <= L'f') return (int)(c - L'a') + 10;
+    if (c >= L'A' && c <= L'F') return (int)(c - L'A') + 10;
+    return -1;
+}
+
+/* 定长 hex 校验（长度必须恰好 n 位） */
+static int upd_hex_valid(const wchar_t *s, int n) {
+    if (!s || (int)wcslen(s) != n) return 0;
+    for (const wchar_t *p = s; *p; p++)
+        if (upd_hex_nibble(*p) < 0) return 0;
+    return 1;
+}
+
+/* hex → 大端字节；失败返回 -1 */
+static int upd_hex_bytes(const wchar_t *s, unsigned char *out, int max) {
+    int n = s ? (int)wcslen(s) : -1;
+    if (n < 0 || (n & 1) || n / 2 > max) return -1;
+    for (int i = 0; i < n / 2; i++) {
+        int hi = upd_hex_nibble(s[i * 2]), lo = upd_hex_nibble(s[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (unsigned char)((hi << 4) | lo);
+    }
+    return n / 2;
+}
+
+/* v5.31：下载地址必须与更新检查地址同源（同为 HTTPS、同主机、同端口），
+   防止 /latest 被改写成 http 或别的域名后客户端照单全收。 */
+static int upd_url_trusted(const wchar_t *u) {
+    URL_COMPONENTS a, b;
+    wchar_t ah[256], uh[256], ap[1024], up[1024];
+    if (!u || !u[0] || !UPD_LATEST_URL[0]) return 0;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    a.dwStructSize = sizeof(a);
+    b.dwStructSize = sizeof(b);
+    a.lpszHostName = ah; a.dwHostNameLength = 256; a.lpszUrlPath = ap; a.dwUrlPathLength = 1024;
+    b.lpszHostName = uh; b.dwHostNameLength = 256; b.lpszUrlPath = up; b.dwUrlPathLength = 1024;
+    if (!WinHttpCrackUrl(UPD_LATEST_URL, 0, 0, &a)) return 0;
+    if (!WinHttpCrackUrl(u, 0, 0, &b)) return 0;
+    ah[a.dwHostNameLength < 256 ? a.dwHostNameLength : 255] = 0;
+    uh[b.dwHostNameLength < 256 ? b.dwHostNameLength : 255] = 0;
+    up[b.dwUrlPathLength < 1024 ? b.dwUrlPathLength : 1023] = 0;
+    if (a.nScheme != INTERNET_SCHEME_HTTPS || b.nScheme != INTERNET_SCHEME_HTTPS) return 0;
+    if (a.nPort != b.nPort) return 0;
+    if (_wcsicmp(ah, uh) != 0) return 0;
+    if (up[0] != L'/') return 0;
+    return 1;
+}
+
+/* v5.31：RSA-2048 / PKCS#1 v1.5 / SHA-256 验签（hash32 = 安装包的 SHA-256 摘要） */
+static int upd_verify_sig(const unsigned char *hash32, const wchar_t *sig_hex) {
+    int ok = 0, modlen, explen;
+    unsigned char mod[512], expb[16], sig[256], *blob = NULL;
+    BCRYPT_ALG_HANDLE hAlg = NULL;
+    BCRYPT_KEY_HANDLE hKey = NULL;
+    size_t bloblen;
+    if (!hash32 || !upd_hex_valid(sig_hex, UPD_SIG_HEX_LEN)) return 0;
+    modlen = upd_hex_bytes(APP_UPD_PUBKEY_MOD, mod, sizeof(mod));
+    explen = upd_hex_bytes(APP_UPD_PUBKEY_EXP, expb, sizeof(expb));
+    if (modlen != 256 || explen < 1) return 0;
+    if (upd_hex_bytes(sig_hex, sig, sizeof(sig)) != modlen) return 0;
+    bloblen = sizeof(BCRYPT_RSAKEY_BLOB) + (size_t)explen + (size_t)modlen;
+    blob = (unsigned char *)malloc(bloblen);
+    if (!blob) return 0;
+    {
+        BCRYPT_RSAKEY_BLOB hdr;
+        memset(&hdr, 0, sizeof(hdr));
+        hdr.Magic = BCRYPT_RSAPUBLIC_MAGIC;
+        hdr.BitLength = (ULONG)modlen * 8;
+        hdr.cbPublicExp = (ULONG)explen;
+        hdr.cbModulus = (ULONG)modlen;
+        memcpy(blob, &hdr, sizeof(hdr));
+        memcpy(blob + sizeof(hdr), expb, (size_t)explen);
+        memcpy(blob + sizeof(hdr) + explen, mod, (size_t)modlen);
+    }
+    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_RSA_ALGORITHM, NULL, 0) >= 0 &&
+        BCryptImportKeyPair(hAlg, NULL, BCRYPT_RSAPUBLIC_BLOB, &hKey, blob, (ULONG)bloblen, 0) >= 0) {
+        /* 明确给出 PKCS#1 摘要算法（不传 pPaddingInfo 时 Windows 常可，但 Wine/部分版本报参数错） */
+        BCRYPT_PKCS1_PADDING_INFO pi;
+        pi.pszAlgId = BCRYPT_SHA256_ALGORITHM;
+        ok = BCryptVerifySignature(hKey, &pi, (PUCHAR)hash32, 32, sig, (ULONG)modlen, BCRYPT_PAD_PKCS1) >= 0;
+    }
+    if (hKey) BCryptDestroyKey(hKey);
+    if (hAlg) BCryptCloseAlgorithmProvider(hAlg, 0);
+    free(blob);
+    return ok;
+}
+
 /* 更新检查地址：附带当前版本号 ?from=X，让服务器只返回“落后”的那些版本的更新内容 */
 static void upd_latest_url(wchar_t *out, size_t cap) {
     wchar_t sep = wcschr(UPD_LATEST_URL, L'?') ? L'&' : L'?';
@@ -2905,6 +3014,19 @@ static DWORD WINAPI upd_check_thread(LPVOID arg) {
             if (g_app) PostMessageW(g_app, WM_APP_UPD, 22, 0);
             return 0;
         }
+    }
+    /* v5.31：有了新版本才验签——先确认下载地址同源 HTTPS，且服务器给出了合法格式的签名，
+       没签名 / 地址不对就不提示更新（装机前还会再对文件摘要验一次） */
+    if (!upd_url_trusted(tmp.url)) {
+        upd_copy(g_upd_err, 256, L"更新下载地址不是受信任的 HTTPS 地址，已拒绝");
+        if (g_app) PostMessageW(g_app, WM_APP_UPD, manual ? 11 : 10, 0);
+        return 0;
+    }
+    if (!txt_field(buf, "sig=", tmp.sig, (int)(sizeof(tmp.sig) / sizeof(tmp.sig[0]))) ||
+        !upd_hex_valid(tmp.sig, UPD_SIG_HEX_LEN)) {
+        upd_copy(g_upd_err, 256, L"服务器返回的更新信息未签名，已拒绝");
+        if (g_app) PostMessageW(g_app, WM_APP_UPD, manual ? 11 : 10, 0);
+        return 0;
     }
     g_upd = tmp;
     if (g_app) PostMessageW(g_app, WM_APP_UPD, 30, manual ? 1 : 0);
@@ -3098,6 +3220,7 @@ DWORD WINAPI upd_dl_thread(LPVOID unused) {
     uc.dwStructSize = sizeof(uc);
     uc.lpszHostName = host; uc.dwHostNameLength = 256;
     uc.lpszUrlPath = path; uc.dwUrlPathLength = 1024;
+    if (!upd_url_trusted(g_upd.url)) { upd_copy(errbuf, 256, L"更新下载地址不受信任，已拒绝"); goto out; }
     if (!WinHttpCrackUrl(g_upd.url, 0, 0, &uc)) { upd_copy(errbuf, 256, L"更新地址无效"); goto out; }
     hs = WinHttpOpen(L"ExcelCalcUpdate/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -3165,6 +3288,11 @@ DWORD WINAPI upd_dl_thread(LPVOID unused) {
         to_hex(hash, 32, hex);
         if (!g_upd.sha[0] || _wcsicmp(hex, g_upd.sha) != 0) {
             upd_copy(errbuf, 256, L"下载文件校验失败（SHA-256 不匹配），请重试");
+            goto out;
+        }
+        /* v5.31：摘要与服务器给的版本一致后，再用内置公钥验发布者签名；验不过不安装 */
+        if (!upd_verify_sig(hash, g_upd.sig)) {
+            upd_copy(errbuf, 256, L"更新包签名校验失败，已拒绝安装");
             goto out;
         }
         if (clen > 0 && total != clen) { upd_copy(errbuf, 256, L"下载不完整，请重试"); goto out; }
