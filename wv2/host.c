@@ -78,6 +78,14 @@ static int g_wr_diag_on;
 #define IDM_PREC_12 3131
 #define IDM_PREC_15 3132
 #define IDM_GROUP 3133
+/* v5.30：结果格式（自动 / 分数 / 科学计数） */
+#define IDM_FMT_AUTO 3134
+#define IDM_FMT_FRAC 3135
+#define IDM_FMT_SCI 3136
+/* v5.30：累计器 Σ */
+#define IDM_SUM_ADD 3140
+#define IDM_SUM_COPY 3141
+#define IDM_SUM_CLEAR 3142
 #define IDM_HIST 3300        /* 计算历史：3300 + 序号（最多 50 个） */
 #define IDM_HIST_CLEAR 3399
 #define HIST_MAX 50
@@ -90,6 +98,7 @@ static int g_wr_diag_on;
 #define TIMER_TICK 1
 #define TIMER_SYNC 2
 #define TIMER_PREVIEW 3
+#define TIMER_SUM 4          /* v5.30：累计器 Σ 的短暂提示到点后恢复结果行 */
 
 /* ---------------- 主题（跟随 Windows 任务栏深浅色 + 系统强调色） ---------------- */
 typedef struct {
@@ -160,11 +169,16 @@ static int g_hist_idx = -1;             /* ↑/↓ 翻历史时的位置，-1 = 
 static wchar_t g_hist_draft[160] = L"";
 static int g_prec = 10;                 /* 结果有效位：10 / 12 / 15 */
 static int g_group = 0;                 /* 结果是否千分位分隔 */
+static int g_fmt = 0;                   /* v5.30：结果显示格式 0=自动 1=分数 2=科学计数 */
+static double g_sum = 0.0;              /* v5.30：累计器 Σ 的值 */
+static int g_sum_on = 0;                /* 1=Σ 里有数（即使和为 0 也算） */
+static DWORD g_sum_tick = 0;            /* 点击 Σ/累加后的短暂提示起始 tick */
+static wchar_t g_func_use[200] = L"";   /* v5.30：函数使用记录（最近使用在前，逗号分隔） */
 static wchar_t g_exe_dir[MAX_PATH * 2];        /* exe 所在目录（带结尾反斜杠），init_paths 里只算一次 */
 static wchar_t g_dict_path[MAX_PATH * 2 + 32]; /* <exe 目录>\unitconv.json */
 static wchar_t g_page[MAX_PATH * 2];
 static wchar_t g_page_url[MAX_PATH * 6];
-static int g_hover = 0;             /* 0 无 / 2 复制 / 4 可拖动区 */
+static int g_hover = 0;             /* 0 无 / 2 复制 / 3 结果区 / 5 Σ / 4 可拖动区 */
 static int g_tracking = 0;          /* TrackMouseEvent 已注册 */
 static wchar_t *g_pend_b64 = NULL;  /* 待保存的 xlsx base64（由页面消息排队到消息循环里处理） */
 static wchar_t g_pend_name[128] = L"";
@@ -229,6 +243,7 @@ static void ac_move(int dir);
 static void ac_scroll(int rows);
 static void ac_accept(void);
 static int ac_visible(void);
+static void funcuse_push(const wchar_t *ins);   /* v5.30：函数使用记录 */
 static void bar_open(void);
 static void bar_close(void);
 static void bar_attach(void);
@@ -1002,6 +1017,7 @@ typedef struct {
     int ok;
     int pct;            /* 刚解析出的因子是「百分数」（值已除以 100），用于 a±b% 语义 */
     int errset;
+    const wchar_t *errpos;  /* v5.30：首个错误在归一化输入里的位置（指向出错 token） */
     wchar_t err[64];    /* 首个出错原因 */
 } ExprParser;
 
@@ -1009,6 +1025,7 @@ static void xerr(ExprParser *p, const wchar_t *msg) {
     p->ok = 0;
     if (!p->errset) {
         p->errset = 1;
+        if (!p->errpos) p->errpos = p->s;
         wcsncpy(p->err, msg, 63);
         p->err[63] = 0;
     }
@@ -1094,9 +1111,12 @@ static double xprimary(ExprParser *p) {
         double v = wcstod(numbuf, &end);
         if (end == numbuf) { xerr(p, L"数字写法有误"); return 0; }
         p->s = q;
+        /* v5.30：度数后缀 30° = 30×π/180（弧度），sin(30°)=0.5 */
+        if (*p->s == L'\u00b0') { p->s++; v = v * 3.14159265358979323846 / 180.0; }
         return v;
     }
     if (iswalpha((wint_t)*p->s)) {
+        const wchar_t *namestart = p->s;   /* v5.30：出错时选中的名字起点 */
         wchar_t name[24];
         int n = 0;
         while ((iswalpha((wint_t)*p->s) || iswdigit((wint_t)*p->s) || *p->s == L'_') && n < 23) {
@@ -1117,6 +1137,7 @@ static double xprimary(ExprParser *p) {
                 swprintf(msg, 128, L"未知名称「%ls」（要换算请写：10 %ls to mm）", name, name);
             else
                 swprintf(msg, 64, L"未知名称「%ls」", name);
+            if (!p->errpos) p->errpos = namestart;
             xerr(p, msg);
             return 0;
         }
@@ -1148,6 +1169,36 @@ static double xprimary(ExprParser *p) {
         if (!wcscmp(name, L"asind")) { if (!xargc_need(p, L"asind", na, 1, 1)) return 0; if (a[0] < -1 || a[0] > 1) { xerr(p, L"asind 的参数须在 -1~1 之间"); return 0; } return asin(a[0]) * 180.0 / 3.14159265358979323846; }
         if (!wcscmp(name, L"acosd")) { if (!xargc_need(p, L"acosd", na, 1, 1)) return 0; if (a[0] < -1 || a[0] > 1) { xerr(p, L"acosd 的参数须在 -1~1 之间"); return 0; } return acos(a[0]) * 180.0 / 3.14159265358979323846; }
         if (!wcscmp(name, L"atand")) { if (!xargc_need(p, L"atand", na, 1, 1)) return 0; return atan(a[0]) * 180.0 / 3.14159265358979323846; }
+        /* v5.30：工程常用函数 */
+        if (!wcscmp(name, L"atan2")) { if (!xargc_need(p, L"atan2", na, 2, 2)) return 0; if (a[0] == 0 && a[1] == 0) { xerr(p, L"atan2(0,0) 无定义"); return 0; } return atan2(a[0], a[1]); }
+        if (!wcscmp(name, L"hypot")) { if (!xargc_need(p, L"hypot", na, 2, 2)) return 0; return hypot(a[0], a[1]); }
+        if (!wcscmp(name, L"cbrt")) { if (!xargc_need(p, L"cbrt", na, 1, 1)) return 0; return cbrt(a[0]); }
+        if (!wcscmp(name, L"log2")) { if (!xargc_need(p, L"log2", na, 1, 1)) return 0; if (a[0] <= 0) { xerr(p, L"对数的参数须大于 0"); return 0; } return log2(a[0]); }
+        if (!wcscmp(name, L"sinh")) { if (!xargc_need(p, L"sinh", na, 1, 1)) return 0; return sinh(a[0]); }
+        if (!wcscmp(name, L"cosh")) { if (!xargc_need(p, L"cosh", na, 1, 1)) return 0; return cosh(a[0]); }
+        if (!wcscmp(name, L"tanh")) { if (!xargc_need(p, L"tanh", na, 1, 1)) return 0; return tanh(a[0]); }
+        if (!wcscmp(name, L"asinh")) { if (!xargc_need(p, L"asinh", na, 1, 1)) return 0; return asinh(a[0]); }
+        if (!wcscmp(name, L"acosh")) { if (!xargc_need(p, L"acosh", na, 1, 1)) return 0; if (a[0] < 1) { xerr(p, L"acosh 的参数须 ≥ 1"); return 0; } return acosh(a[0]); }
+        if (!wcscmp(name, L"atanh")) { if (!xargc_need(p, L"atanh", na, 1, 1)) return 0; if (a[0] <= -1 || a[0] >= 1) { xerr(p, L"atanh 的参数须在 -1~1 之间（不含端点）"); return 0; } return atanh(a[0]); }
+        if (!wcscmp(name, L"deg")) { if (!xargc_need(p, L"deg", na, 1, 1)) return 0; return a[0] * 180.0 / 3.14159265358979323846; }
+        if (!wcscmp(name, L"rad")) { if (!xargc_need(p, L"rad", na, 1, 1)) return 0; return a[0] * 3.14159265358979323846 / 180.0; }
+        if (!wcscmp(name, L"gcd") || !wcscmp(name, L"lcm")) {
+            if (!xargc_need(p, name, na, 2, 2)) return 0;
+            if (a[0] != floor(a[0]) || a[1] != floor(a[1]) || fabs(a[0]) > 9e15 || fabs(a[1]) > 9e15) {
+                xerr(p, L"gcd/lcm 需要整数");
+                return 0;
+            }
+            long long x = (long long)fabs(a[0]), y = (long long)fabs(a[1]);
+            long long g = x, h = y;
+            while (h) { long long t = g % h; g = h; h = t; }
+            if (!wcscmp(name, L"lcm")) {
+                if (!g) return 0;
+                double l = (double)(x / g) * (double)y;
+                if (l > 9e15) { xerr(p, L"lcm 结果太大"); return 0; }
+                return l;
+            }
+            return (double)g;
+        }
         if (!wcscmp(name, L"abs")) { if (!xargc_need(p, L"abs", na, 1, 1)) return 0; return fabs(a[0]); }
         if (!wcscmp(name, L"ln")) { if (!xargc_need(p, L"ln", na, 1, 1)) return 0; if (a[0] <= 0) { xerr(p, L"对数的参数须大于 0"); return 0; } return log(a[0]); }
         if (!wcscmp(name, L"log10")) { if (!xargc_need(p, L"log10", na, 1, 1)) return 0; if (a[0] <= 0) { xerr(p, L"对数的参数须大于 0"); return 0; } return log10(a[0]); }
@@ -1205,6 +1256,7 @@ static double xprimary(ExprParser *p) {
         {
             wchar_t msg[64];
             swprintf(msg, 64, L"未知函数「%ls」", name);
+            if (!p->errpos) p->errpos = namestart;
             xerr(p, msg);
         }
         return 0;
@@ -1298,11 +1350,18 @@ static double xexpr(ExprParser *p) {
     return v;
 }
 
-/* 返回 1=成功；失败时 err 写入可读原因 */
-static int eval_expression(const wchar_t *in, double *out, wchar_t *err, int errcap) {
+/* 返回 1=成功；失败时 err 写入可读原因。
+ * v5.30：额外返回出错位置（原输入里的字符下标，-1 = 无法定位）和该 token 的长度，
+ *        供底栏选中出问题的那一段。 */
+static int eval_expression_ex(const wchar_t *in, double *out, wchar_t *err, int errcap,
+                              int *errpos, int *errlen) {
     wchar_t buf[512];
+    int omap[512];
     int n = 0;
+    int inlen = (int)wcslen(in);
     if (err && errcap > 0) err[0] = 0;
+    if (errpos) *errpos = -1;
+    if (errlen) *errlen = 0;
     for (const wchar_t *s = in; *s && n < 510; s++) {
         wchar_t c = *s;
         if (c == L'\u00d7' || c == L'\u2217' || c == L'\uff0a') c = L'*';
@@ -1320,6 +1379,7 @@ static int eval_expression(const wchar_t *in, double *out, wchar_t *err, int err
         else if (c >= L'\uff21' && c <= L'\uff3a') c = (wchar_t)(c - 0xfee0);
         else if (c >= L'\uff41' && c <= L'\uff5a') c = (wchar_t)(c - 0xfee0);
         else if (c == L'=' || c == L'\uff1d') continue;
+        omap[n] = (int)(s - in);
         buf[n++] = c;
     }
     buf[n] = 0;
@@ -1335,6 +1395,50 @@ static int eval_expression(const wchar_t *in, double *out, wchar_t *err, int err
         xerr(&p, msg);
     }
     if (!p.ok) {
+        if (errpos) {
+            int k = -1;
+            if (p.errpos && p.errpos >= buf && p.errpos < buf + n) k = (int)(p.errpos - buf);
+            else if (n > 0) k = n - 1;   /* 错误落在末尾（如缺右括号）：指向最后一段 */
+            if (k >= 0) {
+                int a = omap[k], e = a;
+                /* 选中出错 token：先取该位置上的字母/数字/点/° 连成的整段 */
+                int ts = k, te = k;
+                if (iswalnum((wint_t)buf[k]) || buf[k] == L'.' || buf[k] == L'_' || buf[k] == L'\u00b0') {
+                    while (ts > 0) {
+                        wchar_t c = buf[ts - 1];
+                        if (iswalnum((wint_t)c) || c == L'.' || c == L'_' || c == L'\u00b0') ts--; else break;
+                    }
+                    while (te + 1 < n) {
+                        wchar_t c = buf[te + 1];
+                        if (iswalnum((wint_t)c) || c == L'.' || c == L'_' || c == L'\u00b0') te++; else break;
+                    }
+                }
+                a = omap[ts];
+                e = omap[te] + 1;
+                /* v5.30：出错位置在括号里（如 sqrt(-4) / 1/(2-2) / gcd(2.5,5)）时选整段括号 + 函数名，更直观 */
+                if (n < 512) {
+                    int stk[64], top = 0, bestl = -1, bestr = -1;
+                    for (int i = 0; i < n; i++) {
+                        if (buf[i] == L'(') {
+                            if (top < 64) stk[top++] = i;
+                        } else if (buf[i] == L')' && top > 0) {
+                            int l = stk[--top];
+                            if (l <= k && k <= i && l > bestl) { bestl = l; bestr = i; }
+                        }
+                    }
+                    if (bestl >= 0) {
+                        int ns = bestl;
+                        while (ns > 0 && (iswalpha((wint_t)buf[ns - 1]) || iswdigit((wint_t)buf[ns - 1]) || buf[ns - 1] == L'_')) ns--;
+                        a = omap[ns];
+                        e = omap[bestr] + 1;
+                    }
+                }
+                if (e <= a) e = a + 1;
+                if (e > inlen) e = inlen;
+                *errpos = a;
+                if (errlen) *errlen = e - a;
+            }
+        }
         if (err && errcap > 0) {
             wcsncpy(err, p.err[0] ? p.err : L"算式有误", (size_t)errcap - 1);
             err[errcap - 1] = 0;
@@ -1343,11 +1447,16 @@ static int eval_expression(const wchar_t *in, double *out, wchar_t *err, int err
     }
     if (!isfinite(v)) {
         if (err && errcap > 0) { wcsncpy(err, L"结果超出范围", (size_t)errcap - 1); err[errcap - 1] = 0; }
+        if (errpos) { *errpos = 0; if (errlen) *errlen = inlen; }
         return 0;
     }
     if (v == 0) v = 0; /* 去掉 -0 */
     *out = v;
     return 1;
+}
+
+static int eval_expression(const wchar_t *in, double *out, wchar_t *err, int errcap) {
+    return eval_expression_ex(in, out, err, errcap, NULL, NULL);
 }
 /* ==== EXPR PARSER (END) ==== */
 
@@ -2036,7 +2145,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.29"
+#define APP_VERSION L"5.30"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -3621,6 +3730,18 @@ static void cfg_load_view(void) {
     if (reg_read_dword(CFG_KEY, L"Prec", &v) && (v == 10 || v == 12 || v == 15)) g_prec = (int)v;
     g_group = 0;
     if (reg_read_dword(CFG_KEY, L"Grouping", &v)) g_group = v ? 1 : 0;
+    g_fmt = 0;
+    if (reg_read_dword(CFG_KEY, L"Fmt", &v) && v <= 2) g_fmt = (int)v;
+    g_sum_on = 0;
+    g_sum = 0.0;
+    {
+        wchar_t sb[64];
+        if (reg_get_sz(L"Sum", sb, 64) && sb[0]) {
+            double sv = wcstod(sb, NULL);
+            if (isfinite(sv)) { g_sum = sv; g_sum_on = 1; }
+        }
+    }
+    if (!reg_get_sz(L"FuncUse", g_func_use, (DWORD)(sizeof(g_func_use) / sizeof(wchar_t)))) g_func_use[0] = 0;
     hist_load();
 }
 
@@ -3770,7 +3891,8 @@ typedef struct {
     int edit_x, edit_y, edit_w, edit_h;
     int res_x, res_y, res_w, res_h;
     int copy_x, copy_y, copy_w, copy_h;
-    int has_res, has_copy;
+    int sum_x, sum_y, sum_w, sum_h;   /* v5.30：累计器 Σ 按钮（在复制按钮左侧） */
+    int has_res, has_copy, has_sum;
 } BarGeom;
 
 static void bar_geom(int w, int h, BarGeom *g) {
@@ -3778,11 +3900,14 @@ static void bar_geom(int w, int h, BarGeom *g) {
     g->rows = bar_rows();
     g->has_res = g_result_text[0] != 0;
     g->has_copy = g_last_result[0] != 0;
+    g->has_sum = g_sum_on || g_last_result[0] != 0;
     int pad = DP(6);
+    g->sum_w = g->has_sum ? DP(30) : 0;
     g->copy_w = DP(COPY_W);
     g->fl = pad;
-    g->fr = w - pad - (g->has_copy ? g->copy_w + DP(3) : 0);
-    g->copy_x = g->fr + DP(3);
+    g->fr = w - pad - (g->has_copy ? g->copy_w + DP(3) : 0) - (g->has_sum ? g->sum_w + DP(3) : 0);
+    g->sum_x = g->fr + DP(3);
+    g->copy_x = g->fr + DP(3) + (g->has_sum ? g->sum_w + DP(3) : 0);
 
     int inner_l = g->fl + DP(8), inner_r = g->fr - DP(8);
     int avail = inner_r - inner_l;
@@ -3796,6 +3921,8 @@ static void bar_geom(int w, int h, BarGeom *g) {
         if (g->fb - g->ft < DP(14)) { g->ft = 0; g->fb = h; }
         g->copy_y = g->ft;
         g->copy_h = g->fb - g->ft;
+        g->sum_y = g->copy_y;
+        g->sum_h = g->copy_h;
 
         int top = g->ft + 2;
         int bot = g->fb - 2;
@@ -3823,6 +3950,8 @@ static void bar_geom(int w, int h, BarGeom *g) {
     g->fb = g->ft + DP(FIELD_H);
     g->copy_y = g->ft;
     g->copy_h = g->fb - g->ft;
+    g->sum_y = g->copy_y;
+    g->sum_h = g->copy_h;
 
     if (g->has_res) {
         int rw = DP(RES_W);
@@ -3853,6 +3982,8 @@ static void bar_geom(int w, int h, BarGeom *g) {
 
 /* 悬停命中：2=复制按钮；其余（输入框以外露出的底栏区域）都是可拖动区 */
 static int bar_hit_button(const BarGeom *g, int x, int y) {
+    if (g->has_sum && x >= g->sum_x && x < g->sum_x + g->sum_w &&
+        y >= g->sum_y && y < g->sum_y + g->sum_h) return 5;
     if (g->has_copy && x >= g->copy_x && x < g->copy_x + g->copy_w &&
         y >= g->copy_y && y < g->copy_y + g->copy_h) return 2;
     /* 点结果区也能复制（有可复制结果时） */
@@ -4658,6 +4789,47 @@ static void do_copy(void) {
     InvalidateRect(g_bar, NULL, FALSE);
 }
 
+/* ---------- v5.30：累计器 Σ ---------- */
+static void result_set(const wchar_t *t);
+static void bar_preview(void);
+static void sum_save(void) {
+    wchar_t b[64];
+    if (g_sum_on) swprintf(b, 64, L"%.15g", g_sum); else b[0] = 0;
+    reg_set_sz(L"Sum", b);
+}
+/* 在结果行短暂显示「= Σ 值」，1.7 秒后由 TIMER_SUM 调 bar_preview 恢复 */
+static void sum_show(void) {
+    if (!g_sum_on) return;
+    wchar_t b[64], s[128];
+    fmt_num_str(g_sum, b, 64, g_group);
+    swprintf(s, 128, L"= \u03a3 %ls", b);
+    result_set(s);
+    g_sum_tick = GetTickCount();
+    if (g_bar) SetTimer(g_bar, TIMER_SUM, 1700, NULL);
+}
+static void sum_add_current(void) {
+    if (g_last_result[0]) {
+        double v = wcstod(g_last_result, NULL);
+        if (isfinite(v)) { g_sum += v; g_sum_on = 1; sum_save(); }
+    }
+    sum_show();
+}
+static void sum_copy(void) {
+    if (!g_sum_on) return;
+    wchar_t b[64];
+    fmt_num_str(g_sum, b, 64, 0);
+    copy_to_clipboard(g_bar, b);
+    g_copied_tick = GetTickCount();
+    sum_show();
+}
+static void sum_clear(void) {
+    g_sum_on = 0;
+    g_sum = 0.0;
+    g_sum_tick = 0;
+    sum_save();
+    bar_preview();
+}
+
 /* ---------- v5.9：底栏内联单位换算（10 m to mm → 结果） ---------- */
 #define UC_MAX 240
 typedef struct { wchar_t name[24]; double mul, add; int cat; } UcUnit;
@@ -5059,6 +5231,237 @@ static void uc_load_dict(void) {
     }
 }
 
+/* ==== DATE CALC (START) ==== */
+/* v5.30：日期计算——今天+30天、2026-12-28 + 2月、2026-12-28 - 2026-12-01 得 27 天。
+ * 日历换算用天数序（Howard Hinnant 的 days_from_civil），不依赖 mktime 的时区/范围坑。 */
+static long long date_from_civil(int y, int m, int d) {
+    y -= m <= 2;
+    long long era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (unsigned)((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1);
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (long long)doe - 719468;
+}
+static void date_to_civil(long long z, int *py, int *pm, int *pd) {
+    z += 719468;
+    long long era = (z >= 0 ? z : z - 146096) / 146097;
+    unsigned doe = (unsigned)(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int y = (int)yoe + (int)(era * 400);
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    unsigned mp = (5 * doy + 2) / 153;
+    unsigned d = doy - (153 * mp + 2) / 5 + 1;
+    unsigned m = mp + (mp < 10 ? 3 : -9);
+    *py = y + (m <= 2);
+    *pm = (int)m;
+    *pd = (int)d;
+}
+static int date_leap(int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
+static int date_dim(int y, int m) {
+    static const int dims[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    if (m == 2 && date_leap(y)) return 29;
+    return dims[m - 1];
+}
+static long long date_today_days(void) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    return date_from_civil(st.wYear, st.wMonth, st.wDay);
+}
+
+/* 日期字面量：关键字 今天/明天/后天/昨天/前天；或 YYYY-M-D / YYYY/M/D / YYYY.M.D。
+ * 返回 1=成功，0=不是日期，-1=像日期但无效（如 2026-13-45） */
+static int date_parse_at(const wchar_t *s, long long today, long long *out, int *used) {
+    static const struct { const wchar_t *w; int off; } kw[] = {
+        { L"\u4eca\u5929", 0 }, { L"\u660e\u5929", 1 }, { L"\u540e\u5929", 2 },
+        { L"\u6628\u5929", -1 }, { L"\u524d\u5929", -2 },
+    };
+    for (size_t i = 0; i < sizeof(kw) / sizeof(kw[0]); i++) {
+        size_t n = wcslen(kw[i].w);
+        if (!wcsncmp(s, kw[i].w, n)) { *out = today + kw[i].off; *used = (int)n; return 1; }
+    }
+    if (!iswdigit((wint_t)s[0])) return 0;
+    int y = 0, i = 0;
+    while (i < 4 && iswdigit((wint_t)s[i])) { y = y * 10 + (s[i] - L'0'); i++; }
+    if (i != 4) return 0;                       /* 不是 4 位年份：普通数字 */
+    wchar_t sep = s[i];
+    if (sep != L'-' && sep != L'/' && sep != L'.') return 0;
+    i++;
+    int m = 0, md = 0;
+    while (md < 2 && iswdigit((wint_t)s[i])) { m = m * 10 + (s[i] - L'0'); i++; md++; }
+    if (md == 0 || s[i] != sep) return -1;
+    i++;
+    int d = 0, dd = 0;
+    while (dd < 2 && iswdigit((wint_t)s[i])) { d = d * 10 + (s[i] - L'0'); i++; dd++; }
+    if (dd == 0) return -1;
+    if (iswdigit((wint_t)s[i])) return -1;       /* 2026-12-281 这种写坏了 */
+    if (y < 1 || y > 9999 || m < 1 || m > 12 || d < 1 || d > date_dim(y, m)) return -1;
+    *out = date_from_civil(y, m, d);
+    *used = i;
+    return 1;
+}
+
+/* 按单位加减日期：0=天 1=周 2=月 3=年（月/年按日历走，日超出当月天数就收到月末） */
+static long long date_add_units(long long days, double n, int unit, int *ok) {
+    *ok = 1;
+    if (unit == 0 || unit == 1) {
+        double x = (unit == 1) ? n * 7.0 : n;
+        long long delta = (long long)(x >= 0 ? floor(x + 0.5) : -floor(-x + 0.5));
+        return days + delta;
+    }
+    if (n != floor(n)) { *ok = 0; return days; }
+    int y, m, d;
+    date_to_civil(days, &y, &m, &d);
+    if (unit == 2) {
+        long long total = (long long)y * 12 + (m - 1) + (long long)n;
+        int ny = (int)(total / 12), nm = (int)(total % 12) + 1;
+        if (ny < 1 || ny > 9999) { *ok = 0; return days; }
+        int nd = d > date_dim(ny, nm) ? date_dim(ny, nm) : d;
+        return date_from_civil(ny, nm, nd);
+    }
+    int ny = y + (int)n;
+    if (ny < 1 || ny > 9999) { *ok = 0; return days; }
+    int nd = d > date_dim(ny, m) ? date_dim(ny, m) : d;
+    return date_from_civil(ny, m, nd);
+}
+
+#define DATE_FAIL(msg) do { if (err && ecap > 0) { wcsncpy(err, msg, (size_t)ecap - 1); err[ecap - 1] = 0; } return -1; } while (0)
+
+/* 返回 1=日期算式（结果写 plain/disp），0=不是日期算式，-1=日期写法有错（err 给原因） */
+static int date_eval(const wchar_t *in, long long today, wchar_t *plain, int pcap,
+                     wchar_t *disp, int dcap, wchar_t *err, int ecap) {
+    const wchar_t *p = in;
+    if (err && ecap > 0) err[0] = 0;
+    while (*p == L' ' || *p == L'\t' || *p == L'\u3000') p++;
+    int used = 0;
+    long long d1 = 0;
+    int r = date_parse_at(p, today, &d1, &used);
+    if (r == 0) return 0;
+    if (r < 0) DATE_FAIL(L"日期不存在或写法有误（例：2026-12-28）");
+    p += used;
+    int is_interval = 0;
+    long long iv = 0;
+    for (;;) {
+        while (*p == L' ' || *p == L'\t' || *p == L'\u3000') p++;
+        if (!*p) break;
+        wchar_t op = *p;
+        if (op != L'+' && op != L'-') DATE_FAIL(L"日期后面只能接 + 或 -");
+        p++;
+        while (*p == L' ' || *p == L'\t' || *p == L'\u3000') p++;
+        int u2 = 0;
+        long long d2 = 0;
+        int r2 = date_parse_at(p, today, &d2, &u2);
+        if (r2 != 0) {
+            if (op != L'-') DATE_FAIL(L"两个日期只能相减（算天数）");
+            if (r2 < 0) DATE_FAIL(L"日期不存在或写法有误（例：2026-12-28）");
+            p += u2;
+            while (*p == L' ' || *p == L'\t' || *p == L'\u3000') p++;
+            if (*p) DATE_FAIL(L"日期相减后不能再接运算");
+            iv = d1 - d2;
+            is_interval = 1;
+            break;
+        }
+        const wchar_t *q = p;
+        wchar_t nb[48];
+        int nn = 0;
+        while (iswdigit((wint_t)*q) && nn < 46) nb[nn++] = *q++;
+        if (*q == L'.') { nb[nn++] = L'.'; q++; while (iswdigit((wint_t)*q) && nn < 46) nb[nn++] = *q++; }
+        if (nn == 0) DATE_FAIL(L"日期运算缺少数值（例：今天+30天）");
+        nb[nn] = 0;
+        double n = wcstod(nb, NULL);
+        p = q;
+        while (*p == L' ' || *p == L'\t' || *p == L'\u3000') p++;
+        int unit = 0;
+        if (!wcsncmp(p, L"\u5929", 1) || !wcsncmp(p, L"\u65e5", 1)) { unit = 0; p += 1; }
+        else if (!wcsncmp(p, L"\u5468", 1)) { unit = 1; p += 1; }
+        else if (!wcsncmp(p, L"\u6708", 1)) { unit = 2; p += 1; }
+        else if (!wcsncmp(p, L"\u5e74", 1)) { unit = 3; p += 1; }
+        else if (*p == L'd' || *p == L'D') { unit = 0; p += 1; }
+        else if (*p == L'w' || *p == L'W') { unit = 1; p += 1; }
+        int ok = 1;
+        d1 = date_add_units(d1, op == L'-' ? -n : n, unit, &ok);
+        if (!ok) DATE_FAIL(L"日期运算结果超出范围");
+    }
+    if (is_interval) {
+        swprintf(plain, (size_t)pcap, L"%lld", iv);
+        swprintf(disp, (size_t)dcap, L"= %lld \u5929", iv);
+        return 1;
+    }
+    int y, m, d;
+    date_to_civil(d1, &y, &m, &d);
+    if (y < 1 || y > 9999) DATE_FAIL(L"日期运算结果超出范围");
+    swprintf(plain, (size_t)pcap, L"%04d-%02d-%02d", y, m, d);
+    static const wchar_t *wdn[7] = { L"\u5468\u65e5", L"\u5468\u4e00", L"\u5468\u4e8c", L"\u5468\u4e09", L"\u5468\u56db", L"\u5468\u4e94", L"\u5468\u516d" };
+    int wd = (int)((((d1 + 4) % 7) + 7) % 7);
+    swprintf(disp, (size_t)dcap, L"= %04d-%02d-%02d\uff08%ls\uff09", y, m, d, wdn[wd]);
+    return 1;
+}
+#undef DATE_FAIL
+/* ==== DATE CALC (END) ==== */
+
+/* ==== RESULT FORMAT (START) ==== */
+/* v5.30：结果格式——分数（连分数近似，分母≤10000 且误差≤1e-10 才显示，否则回退小数） */
+static int fmt_fraction(double v, wchar_t *out, int cap) {
+    if (!isfinite(v) || fabs(v) > 1e12) return 0;
+    if (v == 0) { swprintf(out, (size_t)cap, L"0"); return 1; }
+    double av = fabs(v);
+    double x = av;
+    long long h0 = 0, h1 = 1, k0 = 1, k1 = 0;
+    long long pn = 0, qd = 1;
+    int found = 0;
+    for (int i = 0; i < 40; i++) {
+        double af = floor(x);
+        if (af > 1e9) break;
+        long long a = (long long)af;
+        long long h2 = (long long)((double)a * (double)h1) + h0;
+        long long k2 = a * k1 + k0;
+        if (k2 > 10000) break;
+        h0 = h1; h1 = h2;
+        k0 = k1; k1 = k2;
+        double ap = (double)h1 / (double)k1;
+        double tol = 1e-10 * (av > 1.0 ? av : 1.0);
+        if (fabs(ap - av) <= tol) { pn = h1; qd = k1; found = 1; break; }
+        double fr = x - af;
+        if (fr < 1e-13) { pn = h1; qd = k1; found = 1; break; }
+        x = 1.0 / fr;
+    }
+    if (!found) return 0;
+    if (qd == 1) swprintf(out, (size_t)cap, L"%ls%lld", v < 0 ? L"-" : L"", pn);
+    else swprintf(out, (size_t)cap, L"%ls%lld/%lld", v < 0 ? L"-" : L"", pn, qd);
+    return 1;
+}
+
+static void fmt_disp_num(double v, wchar_t *out, int cap, int group) {
+    if (g_fmt == 1) {
+        wchar_t fr[64];
+        if (fmt_fraction(v, fr, 64)) {
+            wcsncpy(out, fr, (size_t)cap - 1);
+            out[cap - 1] = 0;
+            return;
+        }
+    } else if (g_fmt == 2) {
+        if (v == 0) {
+            wcsncpy(out, L"0", (size_t)cap - 1);
+            out[cap - 1] = 0;
+            return;
+        }
+        wchar_t s[96];
+        swprintf(s, 96, L"%.*e", g_prec - 1, v);
+        wchar_t *e = wcschr(s, L'e');
+        wchar_t *dot = wcschr(s, L'.');
+        if (e && dot && dot < e) {
+            wchar_t *z = e - 1;
+            while (z > dot && *z == L'0') z--;
+            if (z == dot) z--;
+            wmemmove(z + 1, e, wcslen(e) + 1);
+        }
+        wcsncpy(out, s, (size_t)cap - 1);
+        out[cap - 1] = 0;
+        return;
+    }
+    fmt_num_str(v, out, cap, group);
+}
+/* ==== RESULT FORMAT (END) ==== */
+
 /* 换算结果格式化：plain 用于复制（纯数字），disp 用于显示（带单位） */
 static int bar_conv(const wchar_t *in, wchar_t *plain, int pcap, wchar_t *disp, int dcap, wchar_t *err, int ecap) {
     double cv;
@@ -5108,6 +5511,17 @@ static void compose_expr(const wchar_t *in, wchar_t *out, int cap) {
     }
 }
 
+/* v5.30：compose_expr 前面接了多少个字符（= 上次结果长度）；错误位置换算回用户输入时减掉 */
+static int compose_prefix_len(const wchar_t *in) {
+    const wchar_t *t = in;
+    while (*t == L' ' || *t == L'\t' || *t == L'\u3000') t++;
+    wchar_t c0 = *t;
+    int op = (c0 == L'+' || c0 == L'-' || c0 == L'*' || c0 == L'/' || c0 == L'^' ||
+              c0 == L'\u00d7' || c0 == L'\u00f7' || c0 == L'\u2217' || c0 == L'\uff0a' ||
+              c0 == L'\uff0f' || c0 == L'\uff3e');
+    return (op && g_last_result[0]) ? (int)wcslen(g_last_result) : 0;
+}
+
 static int is_open_paren(wchar_t c) { return c == L'(' || c == 0xFF08; }
 static int is_close_paren(wchar_t c) { return c == L')' || c == 0xFF09; }
 
@@ -5145,11 +5559,25 @@ static void bar_preview(void) {
     }
     wchar_t expr[612], err[64];
     finish_expr(in, expr, 612);
+    /* v5.30：先看是不是日期算式（今天+30天 / 2026-12-28 - 2026-12-01） */
+    {
+        wchar_t dplain[96], ddisp[128], derr[64];
+        int dr = date_eval(in, date_today_days(), dplain, 96, ddisp, 128, derr, 64);
+        if (dr != 0) {
+            if (dr == 1) {
+                wcsncpy(g_last_result, dplain, 95);
+                g_last_result[95] = 0;
+                result_set(ddisp);
+                result_echo(in, ddisp);
+            }
+            return;   /* dr<0：日期写法错，等回车再报原因，不覆盖上次显示 */
+        }
+    }
     double v;
     if (eval_expression(expr, &v, err, 64)) {
         wchar_t plain[96], grp[128], disp[128];
         fmt_num_str(v, plain, 96, 0);
-        fmt_num_str(v, grp, 128, g_group);
+        fmt_disp_num(v, grp, 128, g_group);   /* v5.30：按结果格式（自动/分数/科学计数）显示 */
         swprintf(disp, 128, L"= %ls", grp);
         wcsncpy(g_last_result, plain, 95);
         g_last_result[95] = 0;
@@ -5203,6 +5631,17 @@ static void hist_pick(int i) {
     SetFocus(g_edit);
 }
 
+/* v5.30：把输入框选区落在出错的 token 上（原因显示在结果行） */
+static void select_error_span(const wchar_t *in, int pos, int len) {
+    if (!g_edit) return;
+    int ilen = (int)wcslen(in);
+    if (ilen <= 0 || pos < 0) return;
+    if (pos >= ilen) { pos = ilen - 1; len = 1; }
+    if (len < 1) len = 1;
+    if (pos + len > ilen) len = ilen - pos;
+    SendMessageW(g_edit, EM_SETSEL, pos, pos + len);
+}
+
 static void do_eval(void) {
     if (!g_edit) return;
     ac_hide();            /* 求值/切换时收起联想候选 */
@@ -5227,10 +5666,32 @@ static void do_eval(void) {
     }
     wchar_t expr[612], err[64], out[128], plain[96], grp[128];
     finish_expr(in, expr, 612);
+    /* v5.30：日期算式先算（今天+30天 / 2026-12-28 - 2026-12-01），别让 2026-12-28 被当普通减法 */
+    {
+        wchar_t dplain[96], ddisp[128], derr[64];
+        int dr = date_eval(in, date_today_days(), dplain, 96, ddisp, 128, derr, 64);
+        if (dr != 0) {
+            if (dr == 1) {
+                wcsncpy(g_last_result, dplain, 95);
+                g_last_result[95] = 0;
+                result_set(ddisp);
+                result_echo(in, ddisp);
+                hist_push(in);
+                do_copy();
+                SendMessageW(g_edit, EM_SETSEL, 0, -1);
+            } else {
+                swprintf(out, 128, L"= 错误：%ls", derr[0] ? derr : L"日期写法有误");
+                result_set(out);
+                result_echo(in, out);
+            }
+            return;
+        }
+    }
     double v;
-    if (eval_expression(expr, &v, err, 64)) {
+    int epos = -1, elen = 0;
+    if (eval_expression_ex(expr, &v, err, 64, &epos, &elen)) {
         fmt_num_str(v, plain, 96, 0);
-        fmt_num_str(v, grp, 128, g_group);
+        fmt_disp_num(v, grp, 128, g_group);   /* v5.30：结果格式 */
         swprintf(out, 128, L"= %ls", grp);
         wcsncpy(g_last_result, plain, 95);
         g_last_result[95] = 0;
@@ -5254,6 +5715,12 @@ static void do_eval(void) {
             swprintf(out, 128, L"= 错误：%ls", cerr[0] ? cerr : err);
             result_set(out);
             result_echo(in, out);
+            /* v5.30：算式解析出错时，选中出问题的那一段（换算报错不选） */
+            if (!cerr[0] && epos >= 0) {
+                int pre = compose_prefix_len(in);
+                int p0 = epos - pre;
+                if (p0 >= 0) select_error_span(in, p0, elen);
+            }
         }
     }
 }
@@ -5334,7 +5801,14 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         /* Tab 接受联想候选（底栏里 Tab 本来没有用途）；候选没弹时不拦截 */
         if (ac_visible()) { ac_accept(); return 0; }
     }
-    if (msg == WM_KEYDOWN && wp == VK_RETURN) { do_eval(); return 0; }
+    if (msg == WM_KEYDOWN && wp == VK_RETURN) {
+        if (GetKeyState(VK_CONTROL) & 0x8000) {   /* v5.30：Ctrl+Enter 把当前结果累加进 Σ */
+            sum_add_current();
+            return 0;
+        }
+        do_eval();
+        return 0;
+    }
     if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
         if (ac_visible()) { ac_hide(); return 0; }   /* 先只收候选窗，不清输入 */
         /* 输入非空先清空输入（结果一并清掉），空了再收起表格面板 */
@@ -5425,23 +5899,37 @@ typedef struct { const wchar_t *name, *sig, *desc; } AcFunc;
 static const AcFunc g_ac_funcs[] = {
     { L"sqrt",  L"sqrt(x)",     L"开平方" },
     { L"sin",   L"sin(x)",      L"正弦（弧度）" },
+    { L"sinh",  L"sinh(x)",     L"双曲正弦" },
     { L"cos",   L"cos(x)",      L"余弦（弧度）" },
+    { L"cosh",  L"cosh(x)",     L"双曲余弦" },
     { L"tan",   L"tan(x)",      L"正切（弧度）" },
+    { L"tanh",  L"tanh(x)",     L"双曲正切" },
     { L"sind",  L"sind(x)",     L"正弦（角度）" },
     { L"cosd",  L"cosd(x)",     L"余弦（角度）" },
     { L"tand",  L"tand(x)",     L"正切（角度）" },
     { L"asin",  L"asin(x)",     L"反正弦（弧度）" },
     { L"acos",  L"acos(x)",     L"反余弦（弧度）" },
     { L"atan",  L"atan(x)",     L"反正切（弧度）" },
+    { L"atan2", L"atan2(y, x)", L"坐标反正切（弧度）" },
     { L"asind", L"asind(x)",    L"反正弦（角度）" },
     { L"acosd", L"acosd(x)",    L"反余弦（角度）" },
     { L"atand", L"atand(x)",    L"反正切（角度）" },
+    { L"atanh", L"atanh(x)",    L"反双曲正切" },
+    { L"asinh", L"asinh(x)",    L"反双曲正弦" },
+    { L"acosh", L"acosh(x)",    L"反双曲余弦" },
     { L"abs",   L"abs(x)",      L"绝对值" },
     { L"ln",    L"ln(x)",       L"自然对数" },
     { L"log",   L"log(x)",      L"对数（底 10）" },
     { L"log10", L"log10(x)",    L"常用对数" },
+    { L"log2",  L"log2(x)",     L"以 2 为底的对数" },
     { L"log",   L"log(x, b)",   L"以 b 为底的对数" },
     { L"exp",   L"exp(x)",      L"e 的 x 次方" },
+    { L"cbrt",  L"cbrt(x)",     L"立方根" },
+    { L"hypot", L"hypot(a, b)", L"直角三角形斜边" },
+    { L"deg",   L"deg(x)",      L"弧度转角度" },
+    { L"rad",   L"rad(x)",      L"角度转弧度" },
+    { L"gcd",   L"gcd(a, b)",   L"最大公约数" },
+    { L"lcm",   L"lcm(a, b)",   L"最小公倍数" },
     { L"floor", L"floor(x)",    L"向下取整" },
     { L"ceil",  L"ceil(x)",     L"向上取整" },
     { L"round", L"round(x)",    L"四舍五入取整" },
@@ -5730,6 +6218,7 @@ static void ac_accept(void) {
     SendMessageW(g_edit, EM_SETSEL, np, np);
     ac_hide();
     SetFocus(g_edit);
+    if (it->kind == 0) funcuse_push(it->ins);   /* v5.30：记下常用函数，下次联想排前 */
     preview_schedule();   /* 接受后马上刷新预览（EN_CHANGE 已排 150ms 防抖） */
 }
 
@@ -5780,6 +6269,67 @@ static int ac_conv_fill(const wchar_t *in, int caret) {
 }
 
 /* 读取输入框文本，取光标前的词，与函数表 / 单位词典 / 历史匹配并弹窗 */
+static int ac_func_in_use(const wchar_t *name) {
+    const wchar_t *p = g_func_use;
+    while (*p) {
+        const wchar_t *e = wcschr(p, L',');
+        size_t n = e ? (size_t)(e - p) : wcslen(p);
+        if (n == wcslen(name) && !wcsncmp(p, name, n)) return 1;
+        if (!e) break;
+        p = e + 1;
+    }
+    return 0;
+}
+static void ac_add_func(size_t idx, int ts, int caret) {
+    const AcFunc *f = &g_ac_funcs[idx];
+    if (ac_dup(f->sig)) return;
+    AcItem *it = &g_ac_items[g_ac_n++];
+    swprintf(it->sig, 44, L"%ls", f->sig);
+    swprintf(it->desc, 28, L"%ls", f->desc);
+    const wchar_t *p = wcschr(f->sig, L'(');
+    size_t nl = p ? (size_t)(p - f->sig) + 1 : wcslen(f->sig);
+    if (nl > 43) nl = 43;
+    wcsncpy(it->ins, f->sig, nl);
+    it->ins[nl] = 0;
+    it->kind = 0;
+    it->s = ts; it->e = caret;
+}
+/* v5.30：记下用过的函数（小写名，最近在前，最多 12 个），下次联想时排前面 */
+static void funcuse_push(const wchar_t *ins) {
+    wchar_t key[32];
+    int k = 0;
+    for (const wchar_t *p = ins; *p && *p != L'(' && *p != 0xFF08 && k < 30; p++)
+        key[k++] = (wchar_t)ac_lower(*p);
+    key[k] = 0;
+    if (!key[0]) return;
+    wchar_t out[200];
+    swprintf(out, 200, L"%ls", key);
+    int cnt = 1;
+    const wchar_t *p = g_func_use;
+    while (*p && cnt < 12) {
+        const wchar_t *e = wcschr(p, L',');
+        size_t n = e ? (size_t)(e - p) : wcslen(p);
+        if (n > 0 && n < 31) {
+            wchar_t tok[32];
+            wcsncpy(tok, p, n);
+            tok[n] = 0;
+            if (wcscmp(tok, key)) {
+                size_t cur = wcslen(out);
+                if (cur + n + 2 < 200) {
+                    out[cur] = L',';
+                    wcsncpy(out + cur + 1, tok, n);
+                    out[cur + 1 + n] = 0;
+                    cnt++;
+                }
+            }
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+    wcscpy(g_func_use, out);
+    reg_set_sz(L"FuncUse", g_func_use);
+}
+
 static void ac_update(void) {
     if (!g_edit) return;
     uc_load_dict();      /* 词典被外部更新时在这里自动重读 */
@@ -5797,37 +6347,9 @@ static void ac_update(void) {
     while (ts > 0 && ac_is_tok(in[ts - 1]) && caret - ts < 40) ts--;
     while (ts < caret && in[ts] == L'/') ts++;
     int tl = caret - ts;
-    /* 函数 / 单位：光标前词满 2 个字母才匹配，接受时替换该词 */
-    if (tl >= 2) {
-        for (size_t i = 0; i < sizeof(g_ac_funcs) / sizeof(g_ac_funcs[0]) && g_ac_n < AC_CAP; i++) {
-            if (!ac_pfx(in + ts, tl, g_ac_funcs[i].name)) continue;
-            AcItem *it = &g_ac_items[g_ac_n++];
-            swprintf(it->sig, 44, L"%ls", g_ac_funcs[i].sig);
-            swprintf(it->desc, 28, L"%ls", g_ac_funcs[i].desc);
-            /* 插入文本 = 签名里到 '(' 为止（C(n, k) 保留大写 C） */
-            const wchar_t *p = wcschr(g_ac_funcs[i].sig, L'(');
-            size_t nl = p ? (size_t)(p - g_ac_funcs[i].sig) + 1 : wcslen(g_ac_funcs[i].sig);
-            if (nl > 43) nl = 43;
-            wcsncpy(it->ins, g_ac_funcs[i].sig, nl);
-            it->ins[nl] = 0;
-            it->kind = 0;
-            it->s = ts; it->e = caret;
-        }
-        for (int i = 0; i < g_uc_n && g_ac_n < AC_CAP; i++) {
-            if (!ac_pfx(in + ts, tl, g_uc[i].name)) continue;
-            if (ac_dup(g_uc[i].name)) continue;
-            AcItem *it = &g_ac_items[g_ac_n++];
-            swprintf(it->sig, 44, L"%ls", g_uc[i].name);
-            const wchar_t *cn = (g_uc[i].cat >= 0 && g_uc[i].cat < g_ucc_n) ? g_ucc[g_uc[i].cat].name : L"单位";
-            swprintf(it->desc, 28, L"%ls", cn);
-            swprintf(it->ins, 44, L"%ls", g_uc[i].name);
-            it->kind = 1;
-            it->s = ts; it->e = caret;
-        }
-    }
-    /* 历史：按整段输入做前缀匹配（数字开头的算式也能联想；不区分大小写；完全相同不列），接受时替换整段输入 */
-    if (g_ac_n < AC_CAP && len >= 2) {
-        for (int i = 0; i < g_hist_n && g_ac_n < AC_CAP; i++) {
+    /* v5.30：历史优先——输入满 2 字符先列命中的历史（最多 3 条），接受时替换整段输入 */
+    if (len >= 2) {
+        for (int i = 0; i < g_hist_n && g_ac_n < 3; i++) {
             if (!g_hist[i][0]) continue;
             int ok = 1;
             for (int k = 0; k < len; k++) {
@@ -5841,6 +6363,44 @@ static void ac_update(void) {
             swprintf(it->ins, 44, L"%ls", g_hist[i]);
             it->kind = 2;
             it->s = 0; it->e = len;
+        }
+    }
+    /* 函数 / 单位：光标前词满 2 个字母才匹配，接受时替换该词 */
+    if (tl >= 2) {
+        size_t nf = sizeof(g_ac_funcs) / sizeof(g_ac_funcs[0]);
+        /* 函数：最近用过的（g_func_use）排前 */
+        const wchar_t *fp = g_func_use;
+        while (*fp && g_ac_n < AC_CAP) {
+            const wchar_t *fe = wcschr(fp, L',');
+            size_t fn = fe ? (size_t)(fe - fp) : wcslen(fp);
+            wchar_t tok[32];
+            if (fn > 0 && fn < 31) {
+                wcsncpy(tok, fp, fn);
+                tok[fn] = 0;
+                if (ac_pfx(in + ts, tl, tok)) {
+                    for (size_t i = 0; i < nf && g_ac_n < AC_CAP; i++)
+                        if (!wcscmp(g_ac_funcs[i].name, tok)) ac_add_func(i, ts, caret);
+                }
+            }
+            if (!fe) break;
+            fp = fe + 1;
+        }
+        /* 其余函数按表里顺序 */
+        for (size_t i = 0; i < nf && g_ac_n < AC_CAP; i++) {
+            if (ac_func_in_use(g_ac_funcs[i].name)) continue;
+            if (!ac_pfx(in + ts, tl, g_ac_funcs[i].name)) continue;
+            ac_add_func(i, ts, caret);
+        }
+        for (int i = 0; i < g_uc_n && g_ac_n < AC_CAP; i++) {
+            if (!ac_pfx(in + ts, tl, g_uc[i].name)) continue;
+            if (ac_dup(g_uc[i].name)) continue;
+            AcItem *it = &g_ac_items[g_ac_n++];
+            swprintf(it->sig, 44, L"%ls", g_uc[i].name);
+            const wchar_t *cn = (g_uc[i].cat >= 0 && g_uc[i].cat < g_ucc_n) ? g_ucc[g_uc[i].cat].name : L"单位";
+            swprintf(it->desc, 28, L"%ls", cn);
+            swprintf(it->ins, 44, L"%ls", g_uc[i].name);
+            it->kind = 1;
+            it->s = ts; it->e = caret;
         }
     }
     }
@@ -5894,6 +6454,10 @@ static void bar_paint(HDC dc, int w, int h) {
         RECT rr0 = { g.res_x, g.res_y, g.res_x + g.res_w, g.res_y + g.res_h };
         fill_round(dc, &rr0, g_theme.hover, DP(6), 0, 0);
     }
+    if (g_hover == 5 && g.has_sum) {
+        RECT hr = { g.sum_x, g.sum_y, g.sum_x + g.sum_w, g.sum_y + g.sum_h };
+        fill_round(dc, &hr, g_theme.hover, DP(8), 0, 0);
+    }
 
     HGDIOBJ old = SelectObject(dc, g_font_ui ? g_font_ui : GetStockObject(DEFAULT_GUI_FONT));
 
@@ -5924,6 +6488,24 @@ static void bar_paint(HDC dc, int w, int h) {
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
+    /* v5.30：累计器 Σ 按钮（点一下把当前结果加进 Σ；有累计值时右上角带小圆点） */
+    if (g.has_sum) {
+        SetTextColor(dc, g_sum_on ? accent_text_color() : g_theme.text);
+        RECT sr = { g.sum_x, g.sum_y, g.sum_x + g.sum_w, g.sum_y + g.sum_h };
+        DrawTextW(dc, L"\u03a3", -1, &sr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (g_sum_on) {
+            int r = DP(2);
+            int cxp = g.sum_x + g.sum_w - DP(7), cyp = g.sum_y + DP(6);
+            HBRUSH dot = CreateSolidBrush(accent_text_color());
+            HPEN no = (HPEN)GetStockObject(NULL_PEN);
+            HGDIOBJ ob = SelectObject(dc, dot), op = SelectObject(dc, no);
+            Ellipse(dc, cxp - r, cyp - r, cxp + r + 1, cyp + r + 1);
+            SelectObject(dc, ob);
+            SelectObject(dc, op);
+            DeleteObject(dot);
+        }
+    }
+
     SelectObject(dc, old);
 }
 
@@ -5952,6 +6534,12 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == TIMER_PREVIEW) {
             KillTimer(hwnd, TIMER_PREVIEW);
+            bar_preview();
+            return 0;
+        }
+        if (wp == TIMER_SUM) {   /* v5.30：Σ 提示 1.7 秒后恢复结果行 */
+            KillTimer(hwnd, TIMER_SUM);
+            g_sum_tick = 0;
             bar_preview();
             return 0;
         }
@@ -6012,6 +6600,12 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         BarGeom g;
         bar_geom(rc.right, rc.bottom, &g);
         int hb = bar_hit_button(&g, x, y);
+        if (hb == 5) {   /* v5.30：Σ 按钮——累加当前结果 */
+            g_last_click_tick = 0;
+            g_last_click_hwnd = NULL;
+            sum_add_current();
+            return 0;
+        }
         if (g.has_copy && (hb == 2 || hb == 3)) {
             g_last_click_tick = 0;
             g_last_click_hwnd = NULL;
@@ -6094,7 +6688,7 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             BarGeom g;
             bar_geom(rc.right, rc.bottom, &g);
             int hb2 = bar_hit_button(&g, p.x, p.y);
-            int oncopy = g.has_copy && (hb2 == 2 || hb2 == 3);
+            int oncopy = (g.has_copy && (hb2 == 2 || hb2 == 3)) || (g.has_sum && hb2 == 5);
             SetCursor(LoadCursorW(NULL, oncopy ? IDC_HAND : IDC_SIZEALL));
             return TRUE;
         }
@@ -6598,8 +7192,16 @@ static void show_menu(void) {
         int prd = (g_prec == 12) ? IDM_PREC_12 : (g_prec == 15 ? IDM_PREC_15 : IDM_PREC_10);
         CheckMenuRadioItem(sm, IDM_PREC_10, IDM_PREC_15, prd, MF_BYCOMMAND);
     }
-    AppendMenuW(sm, MF_STRING | (g_group ? MF_CHECKED : 0), IDM_GROUP, L"\u7ed3\u679c\u5343\u5206\u4f4d\u5206\u9694");
-    AppendMenuW(m, MF_POPUP, (UINT_PTR)sm, L"\u8bbe\u7f6e");
+    AppendMenuW(sm, MF_STRING | (g_group ? MF_CHECKED : 0), IDM_GROUP, L"结果千分位分隔");
+    AppendMenuW(sm, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(sm, MF_STRING, IDM_FMT_AUTO, L"结果格式：自动");
+    AppendMenuW(sm, MF_STRING, IDM_FMT_FRAC, L"结果格式：分数");
+    AppendMenuW(sm, MF_STRING, IDM_FMT_SCI, L"结果格式：科学计数");
+    {
+        int fd = g_fmt == 1 ? IDM_FMT_FRAC : (g_fmt == 2 ? IDM_FMT_SCI : IDM_FMT_AUTO);
+        CheckMenuRadioItem(sm, IDM_FMT_AUTO, IDM_FMT_SCI, fd, MF_BYCOMMAND);
+    }
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)sm, L"设置");
 
     /* v5.9：计算历史（新的在上，点一条填回输入框） */
     {
@@ -6615,7 +7217,10 @@ static void show_menu(void) {
                 if (wcslen(g_hist[i]) > 40) wcscat(ex, L"\u2026");
                 double hv;
                 wchar_t herr[64];
-                if (eval_expression(g_hist[i], &hv, herr, 64)) {
+                wchar_t dp2[96], dd2[128], de2[64];
+                if (date_eval(g_hist[i], date_today_days(), dp2, 96, dd2, 128, de2, 64) == 1) {
+                    swprintf(lab, 280, L"%ls %ls", ex, dd2);
+                } else if (eval_expression(g_hist[i], &hv, herr, 64)) {
                     wchar_t res[64];
                     fmt_num_str(hv, res, 64, 0);
                     swprintf(lab, 280, L"%ls = %ls", ex, res);
@@ -6632,7 +7237,24 @@ static void show_menu(void) {
             AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
             AppendMenuW(hm, MF_STRING, IDM_HIST_CLEAR, L"\u6e05\u7a7a\u5386\u53f2\u8bb0\u5f55");
         }
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)hm, L"\u5386\u53f2\u8bb0\u5f55");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)hm, L"历史记录");
+    }
+
+    /* v5.30：累计器 Σ（把当前结果一笔笔加起来；点 Σ 按钮或 Ctrl+Enter 累加） */
+    {
+        HMENU um = CreatePopupMenu();
+        wchar_t ulab[128];
+        if (g_sum_on) {
+            wchar_t sv[64];
+            fmt_num_str(g_sum, sv, 64, 0);
+            swprintf(ulab, 128, L"累计器 \u03a3 = %ls", sv);
+        } else {
+            wcscpy(ulab, L"累计器 \u03a3");
+        }
+        AppendMenuW(um, MF_STRING | (g_last_result[0] ? 0 : MF_GRAYED), IDM_SUM_ADD, L"累加当前结果 (Ctrl+Enter)");
+        AppendMenuW(um, MF_STRING | (g_sum_on ? 0 : MF_GRAYED), IDM_SUM_COPY, L"复制累计值");
+        AppendMenuW(um, MF_STRING | (g_sum_on ? 0 : MF_GRAYED), IDM_SUM_CLEAR, L"清空累计");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)um, ulab);
     }
 
     /* 最近打开的子菜单：显示文件名（完整路径见提示不显示），点击直接打开 */
@@ -6722,6 +7344,18 @@ static void show_menu(void) {
         cfg_save_dword(L"Grouping", (DWORD)g_group);
         bar_preview();
         break;
+    case IDM_FMT_AUTO: case IDM_FMT_FRAC: case IDM_FMT_SCI: {
+        int fv = (cmd == IDM_FMT_FRAC) ? 1 : (cmd == IDM_FMT_SCI ? 2 : 0);
+        if (fv != g_fmt) {
+            g_fmt = fv;
+            cfg_save_dword(L"Fmt", (DWORD)fv);
+            bar_preview();
+        }
+        break;
+    }
+    case IDM_SUM_ADD: sum_add_current(); break;
+    case IDM_SUM_COPY: sum_copy(); break;
+    case IDM_SUM_CLEAR: sum_clear(); break;
     case IDM_CHECK_UPD: upd_manual_check(); break;
     case IDM_EXIT: PostMessageW(owner, WM_CLOSE, 0, 0); break;
     default:
