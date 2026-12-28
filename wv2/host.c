@@ -135,7 +135,8 @@ static int g_dpi = 96;
 static int g_embedded = 0;         /* 1 = 已嵌进任务栏 */
 static int g_overlay = 0;          /* 1 = 顶层置顶窗盖在任务栏条带上（Win11 XAML 任务栏用） */
 static int g_appbar_registered = 0;
-static HWND g_taskbar = NULL;       /* 嵌入/覆盖时的任务栏窗口（Shell_TrayWnd） */
+static HWND g_taskbar = NULL;       /* 嵌入/覆盖时的任务栏窗口（Shell_TrayWnd / WinRust 的 topbar） */
+static HWND g_attach_host = NULL;   /* 上一次 bar_attach 时的任务栏宿主：宿主换了（WinRust 启停）就重挂 */
 static int g_panel_visible = 0;
 static int g_panel_wl = POP_W, g_panel_hl = POP_H; /* 表格面板逻辑尺寸（96dpi，拖边缘可改，存注册表 PanelW/PanelH） */
 static int g_rz_on = 0, g_rz_flags = 0;            /* 面板缩放拖动：1 左 2 右 4 上 8 下 */
@@ -230,6 +231,8 @@ static void bar_attach(void);
 static void cfg_save_pin(int on);
 static int taskbar_covered(HWND tb);
 static HWND taskbar_for_monitor(HMONITOR mon);
+static HWND bar_host_for_monitor(HMONITOR mon);
+static int winrust_is_host(HWND h);
 void tray_add(void);
 
 static int DP(int v) { return MulDiv(v, g_dpi, 96); }
@@ -426,7 +429,7 @@ static int tb_side_color(HDC sdc, const RECT *tr, const int *ys, int startx, int
 static int taskbar_sample_colors(COLORREF *out_l, COLORREF *out_r) {
     if (!g_bar || g_drag_active || !(g_overlay || g_embedded)) return 0;
     if (!IsWindowVisible(g_bar)) return 0;
-    HWND tb = g_taskbar ? g_taskbar : taskbar_for_monitor(g_target_mon);
+    HWND tb = g_taskbar ? g_taskbar : bar_host_for_monitor(g_target_mon);
     if (!tb || !IsWindowVisible(tb)) return 0;
     RECT tr, br;
     if (!GetWindowRect(tb, &tr) || !GetWindowRect(g_bar, &br)) return 0;
@@ -1540,7 +1543,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.26"
+#define APP_VERSION L"5.27"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -3135,6 +3138,57 @@ static HWND taskbar_for_monitor(HMONITOR mon) {
     return f.hit;
 }
 
+/* ---------- WinRust 任务栏（github.com/Lemxy/WinRust） ----------
+ * WinRust 把 explorer 的 Shell_TrayWnd 隐藏掉，自己用顶层窗口 topbar（副屏 topbar_second）
+ * 当任务栏，托盘宿主也是它自己的一个 Shell_TrayWnd 窗口。只认 Shell_TrayWnd 会找到那个被
+ * 隐藏的旧任务栏 → 底栏被判为"任务栏不可见"而藏起来（"没有工具栏了"）。
+ * 适配：把 topbar 当任务栏条带，照 Win11 XAML 任务栏的办法用顶层置顶窗盖在它上面。 */
+static int winrust_bar_class(const wchar_t *cls) {
+    return !wcscmp(cls, L"topbar") || !wcscmp(cls, L"topbar_second");
+}
+static int winrust_is_host(HWND h) {
+    wchar_t cls[64];
+    if (!h || !GetClassNameW(h, cls, 64)) return 0;
+    return winrust_bar_class(cls);
+}
+typedef struct { HMONITOR mon; HWND hit; } WrFind;
+static BOOL CALLBACK wr_enum_proc(HWND h, LPARAM lp) {
+    WrFind *f = (WrFind *)lp;
+    if (!IsWindowVisible(h)) return TRUE;
+    wchar_t cls[64];
+    if (!GetClassNameW(h, cls, 64) || !winrust_bar_class(cls)) return TRUE;
+    RECT r;
+    if (!GetWindowRect(h, &r) || r.right - r.left <= r.bottom - r.top) return TRUE; /* 竖向条不认 */
+    if (MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == f->mon) { f->hit = h; return FALSE; }
+    return TRUE;
+}
+static HWND winrust_bar_for_monitor(HMONITOR mon) {
+    static HWND cache = NULL;
+    static HMONITOR cache_mon = NULL;
+    static DWORD next_scan = 0;
+    if (!mon) return NULL;
+    if (cache && cache_mon == mon && IsWindow(cache) && IsWindowVisible(cache)) return cache;
+    DWORD now = GetTickCount();
+    if (cache) {
+        cache = NULL;               /* 缓存失效（WinRust 退出/隐藏）：立即重扫一次 */
+    } else if (now < next_scan) {
+        return NULL;                /* 没有 WinRust 时最多每秒扫一次，别每 300ms EnumWindows */
+    }
+    next_scan = now + 1000;
+    WrFind f;
+    f.mon = mon;
+    f.hit = NULL;
+    EnumWindows(wr_enum_proc, (LPARAM)&f);
+    cache = f.hit;
+    cache_mon = mon;
+    return f.hit;
+}
+/* 目标屏上的"任务栏条带"：有 WinRust 用它，否则用系统任务栏 */
+static HWND bar_host_for_monitor(HMONITOR mon) {
+    HWND w = winrust_bar_for_monitor(mon);
+    return w ? w : taskbar_for_monitor(mon);
+}
+
 /* ==================== 底边栏（AppBar） ==================== */
 /* 输入框/结果/复制按钮的几何：绘制、布局、点击、悬停共用一份。
  * 无结果时结果区收起、无结果时复制按钮不占位，输入框自动加宽。 */
@@ -3340,6 +3394,37 @@ static int taskbar_is_xaml(HWND tb) {
 /* 覆盖层落位方案 */
 typedef struct { int side, x, w, top, bottom; } BarPlace;
 
+/* WinRust 条带里的落位：条带通常铺满整屏、左端是空白区 → 贴左端放；
+   若是居中的窄条（dock / 自适应宽度），放到它左侧同一高度的空区，免得盖住它的图标。 */
+static int bar_place_winrust(HWND tb, BarPlace *p) {
+    RECT tr;
+    if (!GetWindowRect(tb, &tr)) return 0;
+    int tw = tr.right - tr.left, th = tr.bottom - tr.top;
+    if (tw <= th) return 0;
+    int barw = DP(bar_w_base()), minw = DP(bar_min_w());
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    int ml = tr.left, mr = tr.right;
+    HMONITOR mon = MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST);
+    if (mon && GetMonitorInfoW(mon, &mi)) { ml = mi.rcMonitor.left; mr = mi.rcMonitor.right; }
+    int w = barw, x;
+    if (tr.left - ml >= barw + DP(8)) {
+        x = tr.left - DP(8) - barw;
+    } else {
+        w = mr - tr.left - DP(8);
+        if (w > barw) w = barw;
+        if (w < minw) return 0;
+        x = tr.left + DP(8);
+    }
+    int inset = bar_rows() == 2 ? DP(1) : DP(3);
+    p->side = 1;
+    p->x = x;
+    p->w = w;
+    p->top = tr.top + inset;
+    p->bottom = tr.bottom - inset;
+    return 1;
+}
+
 /* 计算覆盖层落位：
  * 落位侧只在首次（或拖到另一块屏）自动选一次：左侧空区放得下就左侧，否则通知区左侧；
  * 之后固定在该侧，不因开/关应用导致图标组变化而自动换边（换边=“乱跑”的主要来源）。
@@ -3348,6 +3433,7 @@ typedef struct { int side, x, w, top, bottom; } BarPlace;
 static int bar_place_calc(HWND tb, BarPlace *p) {
     RECT tr;
     if (!GetWindowRect(tb, &tr)) return 0;
+    if (winrust_is_host(tb)) return bar_place_winrust(tb, p);
     int tw = tr.right - tr.left, th = tr.bottom - tr.top;
     if (tw <= th) return 0; /* 竖向任务栏不覆盖 */
     int barw = DP(bar_w_base()), minw = DP(bar_min_w());
@@ -3427,7 +3513,8 @@ static int foreground_is_fullscreen(void) {
     wchar_t cls[64] = L"";
     GetClassNameW(fg, cls, 64);
     if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
-        !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd"))
+        !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd") ||
+        winrust_bar_class(cls))
         return 0;
     RECT r;
     if (!GetWindowRect(fg, &r)) return 0;
@@ -3445,7 +3532,7 @@ static int foreground_is_fullscreen(void) {
  * 避免任务栏瞬时变化导致条左右跳。 */
 static void overlay_update(void) {
     if (!g_overlay || !g_bar) return;
-    HWND tb = taskbar_for_monitor(g_target_mon);
+    HWND tb = g_taskbar;
     BarPlace p;
     RECT want;
     int want_show = 0;
@@ -3551,9 +3638,10 @@ static void bar_attach(void) {
     g_taskbar = NULL;
     g_overlay_applied = 0;
     g_ov_cand_valid = 0;
-    HWND tb = taskbar_for_monitor(g_target_mon);
+    HWND tb = bar_host_for_monitor(g_target_mon);
+    g_attach_host = tb;
     if (tb) {
-        if (!taskbar_is_xaml(tb) && taskbar_try_embed(g_bar, tb)) {
+        if (!winrust_is_host(tb) && !taskbar_is_xaml(tb) && taskbar_try_embed(g_bar, tb)) {
             bar_round_region();
             theme_refresh(); /* 就位后采样任务栏实际底色 */
             return;
@@ -5138,6 +5226,7 @@ static LRESULT CALLBACK bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_embedded = 0;
             g_overlay = 0;
             g_taskbar = NULL;
+            g_attach_host = NULL;
             g_appbar_registered = 0;
         }
         return 0;
@@ -5246,6 +5335,17 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (wp == TIMER_TICK) {
+            /* 任务栏条带换了（WinRust 启动接管 / 退出还原、explorer 重启）：重挂一次。
+               嵌入模式没有轮询，靠这里才能从旧任务栏里搬出来。 */
+            if (!g_drag_active) {
+                if (!g_bar) {
+                    /* 底边栏被宿主连带销毁（WinRust 接管、explorer 重启会销毁子窗口）：重建 */
+                    bar_open();
+                } else {
+                    HWND hst = bar_host_for_monitor(g_target_mon);
+                    if (hst != g_attach_host) bar_attach();
+                }
+            }
             if (g_copied_tick && GetTickCount() - g_copied_tick >= 1200) {
                 g_copied_tick = 0;
                 if (g_bar) InvalidateRect(g_bar, NULL, FALSE);
@@ -5507,7 +5607,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.26");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.27");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
