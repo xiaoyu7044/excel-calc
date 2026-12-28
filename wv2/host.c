@@ -39,6 +39,9 @@
 static void diag_log(const wchar_t *fmt, ...);
 static void diag_open_logs(void);
 static void diag_send_manual(void);
+/* v5.29：--diag-winrust 专用诊断（winrust-diag.log，定义在诊断区） */
+static void wr_diag(const wchar_t *fmt, ...);
+static int g_wr_diag_on;
 
 
 /* ---------------- 常量 ---------------- */
@@ -404,7 +407,6 @@ static const char *const WR_STYLES[14] = {
     "normal", "terminal", "dock", "tiling", "road", "ruby", "win98", "win7",
     "win7-dark", "win11-light", "win11-dark", "oxid", "sakura", "lagoon"
 };
-static const unsigned char WR_LIGHT[14] = { 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0 };
 
 static COLORREF wr_c(unsigned v) { return RGB((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF); }
 
@@ -499,15 +501,15 @@ static COLORREF wr_mix(COLORREF a, COLORREF b, double t) {
     return RGB(ir, ig, ib);
 }
 
-static void wr_build_pal(int idx, const unsigned over[8], WrPal *out) {
+static void wr_build_pal(const unsigned pal[7], const unsigned over[8], WrPal *out) {
     WrPal base;
-    base.bg = wr_c(WR_PALS[idx][0]);
-    base.line = wr_c(WR_PALS[idx][1]);
-    base.hover = wr_c(WR_PALS[idx][2]);
-    base.active = wr_c(WR_PALS[idx][3]);
-    base.accent = wr_c(WR_PALS[idx][4]);
-    base.text = wr_c(WR_PALS[idx][5]);
-    base.dim = wr_c(WR_PALS[idx][6]);
+    base.bg = wr_c(pal[0]);
+    base.line = wr_c(pal[1]);
+    base.hover = wr_c(pal[2]);
+    base.active = wr_c(pal[3]);
+    base.accent = wr_c(pal[4]);
+    base.text = wr_c(pal[5]);
+    base.dim = wr_c(pal[6]);
     COLORREF bg = over[0] != 0xFFFFFFFFu ? wr_c(over[0]) : base.bg;
     COLORREF text = over[5] != 0xFFFFFFFFu ? wr_c(over[5]) : base.text;
     int derive = over[0] != 0xFFFFFFFFu || over[5] != 0xFFFFFFFFu;
@@ -551,30 +553,202 @@ static int wr_find_theme(const char *text, const char *name, int *style_idx, uns
     return 0;
 }
 
-/* 读 WinRust 的当前样式与配色；文件不存在时按 WinRust 默认（normal 调色）来 */
-static void wr_load_pal(WrPal *out, int *light_out) {
-    wchar_t dir[MAX_PATH], path[MAX_PATH];
-    static char cbuf[16384], tbuf[16384], lbuf[2048], sbuf[2048];
-    static unsigned over[8];
-    int i, idx = 0, wl_active = 0;
-    DWORD n = GetEnvironmentVariableW(L"ProgramData", dir, MAX_PATH);
-    if (!n || n >= MAX_PATH - 16) { wcsncpy(dir, L"C:\\ProgramData", MAX_PATH - 1); dir[MAX_PATH - 1] = 0; }
-    if (dir[0] && dir[wcslen(dir) - 1] != L'\\') wcscat(dir, L"\\");
-    wcscat(dir, L"WinRust\\");
+/* ---------- WinRust 布局/外观设置（与上游 common/src/style/*.rs 同口径） ----------
+ * 上游把设置写在 %ProgramData%\WinRust\ 的小文本文件里（每秒重读）：
+ *   style.txt / side.txt / floating.txt / autohide.txt / align-left.txt / start-left.txt /
+ *   corners.txt / bar-size.txt / topbar-no-gear.txt / glass.txt（appearance=）；
+ * 天气配色 atmosphere.txt 在 %APPDATA%\WinRust\（仅 normal 样式、preset 1..4 有效）。
+ * 这里跟着每秒重读一次，底栏的落位区域、圆角、上下内边距、配色都按它来。 */
+typedef struct {
+    DWORD tick;
+    int ok;
+    int style;          /* 0..13，同 WR_STYLES */
+    int side;           /* 0 下 1 左 2 右 3 上 */
+    int floating, autohide, align_left, start_left;
+    int corners;        /* 0 样式自带 1 round 2 square */
+    int bar_size;       /* 0 小 1 标准 2 大 3 极小 */
+    int gear;           /* 1 = 齿轮在条带上（win7 无齿轮 / topbar-no-gear.txt=1 时不在） */
+    int square;         /* 1 = 直角（win98 恒直角；corners.txt 可强改） */
+    int inset_dp;       /* 按钮上下内边距：win7 5dp，其余 4dp */
+    int radius_dp;      /* 圆角半径：win7 7dp，其余 8dp */
+    int mac_light;      /* 1 = macOS(oxid) 浅色玻璃 */
+    int atmos;          /* 0 无，1..4 天气配色预设 */
+    int float_dock;     /* topbar-float-dock.txt=1：条带浮在全屏窗口上（胶囊） */
+    wchar_t dir[MAX_PATH];
+} WrCfg;
+static WrCfg g_wr;
+static unsigned g_wr_cfg_gen;
 
-    for (i = 0; i < 8; i++) over[i] = 0xFFFFFFFFu;
+static void wr_cfg_trim(const char *src, char *dst, int cap) {
+    int n;
+    while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') src++;
+    n = (int)strlen(src);
+    while (n > 0 && (src[n - 1] == ' ' || src[n - 1] == '\t' || src[n - 1] == '\r' || src[n - 1] == '\n')) n--;
+    if (n > cap - 1) n = cap - 1;
+    if (n < 0) n = 0;
+    memcpy(dst, src, (size_t)n);
+    dst[n] = 0;
+}
+static int wr_cfg_get(const wchar_t *name, char *out, int cap) { /* 1 = 读到了（已去首尾空白） */
+    wchar_t p[MAX_PATH];
+    char buf[4096];
+    swprintf(p, MAX_PATH, L"%ls%ls", g_wr.dir, name);
+    if (wr_read_file(p, buf, sizeof(buf)) < 0) return 0;
+    wr_cfg_trim(buf, out, cap);
+    return 1;
+}
+static int wr_cfg_flag(const wchar_t *name, int def) {
+    char b[64];
+    if (!wr_cfg_get(name, b, sizeof(b))) return def;
+    return !strcmp(b, "1");
+}
+static int wr_cfg_num(const wchar_t *name, int def) {
+    char b[64];
+    if (!wr_cfg_get(name, b, sizeof(b))) return def;
+    if (b[0] < '0' || b[0] > '9') return def;
+    return atoi(b);
+}
+static int wr_cfg_kv_int(const wchar_t *name, const char *key, int def) { /* glass.txt 的 appearance= */
+    char b[4096];
+    size_t kl = strlen(key);
+    const char *s;
+    if (!wr_cfg_get(name, b, sizeof(b))) return def;
+    s = b;
+    while (*s) {
+        const char *e = s;
+        while (*e && *e != '\n') e++;
+        if ((size_t)(e - s) > kl && !strncmp(s, key, kl) && s[kl] == '=') return atoi(s + kl + 1);
+        s = *e ? e + 1 : e;
+    }
+    return def;
+}
+static int wr_cfg_atmos(void) {
+    wchar_t ad[MAX_PATH], p[MAX_PATH];
+    char b[2048];
+    int preset = 0, transp = 0, grain = 25;
+    const char *s;
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", ad, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH - 16) return 0;
+    if (ad[0] && ad[wcslen(ad) - 1] != L'\\') wcscat(ad, L"\\");
+    swprintf(p, MAX_PATH, L"%lsWinRust\\atmosphere.txt", ad);
+    if (wr_read_file(p, b, sizeof(b)) < 0) return 0;
+    s = b;
+    while (*s) {
+        const char *e = s;
+        while (*e && *e != '\n') e++;
+        if (!strncmp(s, "theme=", 6)) preset = atoi(s + 6);
+        else if (!strncmp(s, "transparency=", 13)) transp = atoi(s + 13);
+        else if (!strncmp(s, "grain=", 6)) grain = atoi(s + 6);
+        s = *e ? e + 1 : e;
+    }
+    if (preset < 1 || preset > 4 || transp < 0 || transp > 35 || grain < 0 || grain > 500) return 0;
+    return preset;
+}
+
+static void wr_cfg_load(int force) {
+    DWORD now = GetTickCount(), tk;
+    WrCfg n;
+    char b[128];
+    int idx, win7, ch;
+
+    if (!force && g_wr.ok && (DWORD)(now - g_wr.tick) < 1000) return;
+    memset(&n, 0, sizeof(n));
+    n.ok = 1;
+    {
+        DWORD dn = GetEnvironmentVariableW(L"ProgramData", n.dir, MAX_PATH);
+        if (!dn || dn >= MAX_PATH - 16) { wcsncpy(n.dir, L"C:\\ProgramData", MAX_PATH - 1); n.dir[MAX_PATH - 1] = 0; }
+        if (n.dir[0] && n.dir[wcslen(n.dir) - 1] != L'\\') wcscat(n.dir, L"\\");
+        wcscat(n.dir, L"WinRust\\");
+    }
+    memcpy(g_wr.dir, n.dir, sizeof(n.dir));   /* wr_cfg_get() 用 g_wr.dir 拼路径，先放进去（首次加载时它还是空的） */
+    idx = 0;
+    if (wr_cfg_get(L"style.txt", b, sizeof(b))) idx = wr_style_idx(b);
     {
         wchar_t envs[64];
         DWORD en = GetEnvironmentVariableW(L"WINRUST_STYLE", envs, 64);
         if (en > 0 && en < 64) {
-            char sname[64];
-            WideCharToMultiByte(CP_UTF8, 0, envs, -1, sname, sizeof(sname), NULL, NULL);
-            idx = wr_style_idx(sname);
-        } else {
-            wcscpy(path, dir); wcscat(path, L"style.txt");
-            if (wr_read_file(path, sbuf, sizeof(sbuf)) >= 0) idx = wr_style_idx(sbuf);
+            char sn[64];
+            WideCharToMultiByte(CP_UTF8, 0, envs, -1, sn, sizeof(sn), NULL, NULL);
+            idx = wr_style_idx(sn);
         }
     }
+    n.style = idx;
+    n.side = 0;
+    if (wr_cfg_get(L"side.txt", b, sizeof(b))) {
+        if (!_stricmp(b, "left")) n.side = 1;
+        else if (!_stricmp(b, "right")) n.side = 2;
+        else if (!_stricmp(b, "top")) n.side = 3;
+    }
+    win7 = idx == 7 || idx == 8;
+    n.floating = wr_cfg_flag(L"floating.txt", 0);
+    n.float_dock = wr_cfg_flag(L"topbar-float-dock.txt", 0);
+    n.autohide = wr_cfg_num(L"autohide.txt", 0);
+    if (n.autohide < 0) n.autohide = 0;
+    if (n.autohide > 2) n.autohide = 2;
+    n.align_left = wr_cfg_flag(L"align-left.txt", win7 ? 1 : 0);
+    n.start_left = wr_cfg_flag(L"start-left.txt", win7 ? 1 : 0);
+    n.corners = 0;
+    if (wr_cfg_get(L"corners.txt", b, sizeof(b))) {
+        if (!_stricmp(b, "round")) n.corners = 1;
+        else if (!_stricmp(b, "square")) n.corners = 2;
+    }
+    n.bar_size = wr_cfg_num(L"bar-size.txt", 1);
+    if (n.bar_size < 0 || n.bar_size > 3) n.bar_size = 1;
+    n.square = idx == 6 ? 1 : (n.corners == 2 ? 1 : (n.corners == 1 ? 0 : (idx == 1 ? 1 : 0)));
+    n.gear = !win7 && !wr_cfg_flag(L"topbar-no-gear.txt", 0);
+    n.inset_dp = win7 ? 5 : 4;
+    n.radius_dp = win7 ? 7 : 8;
+    n.mac_light = 0;
+    if (idx == 11) {
+        int app = wr_cfg_kv_int(L"glass.txt", "appearance", 2);
+        if (app == 0) n.mac_light = 1;
+        else if (app == 1) n.mac_light = 0;
+        else {
+            DWORD lv = 1;
+            reg_read_dword(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", &lv);
+            n.mac_light = lv ? 1 : 0;
+        }
+    }
+    n.atmos = idx == 0 ? wr_cfg_atmos() : 0;
+
+    tk = g_wr.tick; (void)tk;
+    g_wr.tick = 0;
+    ch = !g_wr.ok || memcmp(&g_wr, &n, sizeof(WrCfg)) != 0;
+    n.tick = now;
+    g_wr = n;
+    if (ch) {
+        g_wr_cfg_gen++;
+        wr_diag(L"[cfg] style=%d(%hs) side=%d floating=%d float_dock=%d autohide=%d align_left=%d start_left=%d corners=%d square=%d bar_size=%d gear=%d inset=%d radius=%d mac_light=%d atmos=%d",
+                idx, WR_STYLES[idx], n.side, n.floating, n.float_dock, n.autohide, n.align_left, n.start_left, n.corners, n.square,
+                n.bar_size, n.gear, n.inset_dp, n.radius_dp, n.mac_light, n.atmos);
+    }
+}
+
+/* macOS(oxid) 浅色玻璃调色（上游 palette.rs MAC_LIGHT）与天气配色 4 套（atmos/mod.rs THEMES），
+   顺序同 WR_PALS：bg,line,hover,active,accent,text,dim */
+static const unsigned WR_PAL_MACLIGHT[7] = { 0xECEEF2, 0xCCCED4, 0xE0E2E7, 0xD4D7DD, 0x007AFF, 0x1C1C1E, 0x62646C };
+static const unsigned WR_PAL_ATMOS[4][7] = {
+    { 0x2B2B2B, 0x465048, 0x384139, 0x405344, 0x53B559, 0xB8FFCA, 0x90BB9B },
+    { 0x1A222C, 0x394857, 0x293D4F, 0x34536B, 0x66B7EE, 0xC1E8FF, 0x92B4C9 },
+    { 0x2B2521, 0x524535, 0x463929, 0x5D452B, 0xE9A94C, 0xFFE0A6, 0xCAB08B },
+    { 0x25222F, 0x494257, 0x3D344D, 0x504366, 0xB192EE, 0xE6D7FF, 0xB7A9CE },
+};
+static int g_wr_pal_src; /* 0 内置调色 / 1 windows-looks / 2 天气配色 / 3 mac 浅色玻璃 */
+
+/* 读 WinRust 的当前样式与配色；文件不存在时按 WinRust 默认（normal 调色）来 */
+static void wr_load_pal(WrPal *out, int *light_out) {
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    static char cbuf[16384], tbuf[16384], lbuf[2048];
+    static unsigned over[8];
+    int i, idx, wl_active = 0;
+    const unsigned *base = NULL;
+
+    wr_cfg_load(0);
+    wcscpy(dir, g_wr.dir);
+    idx = g_wr.style;
+    g_wr_pal_src = 0;
+
+    for (i = 0; i < 8; i++) over[i] = 0xFFFFFFFFu;
 
     wcscpy(path, dir); wcscat(path, L"windows-looks.txt");
     if (wr_read_file(path, lbuf, sizeof(lbuf)) >= 0) {
@@ -628,6 +802,7 @@ static void wr_load_pal(WrPal *out, int *light_out) {
                 idx = idxs[pick];
                 memcpy(over, overs[pick], sizeof(over));
                 wl_active = 1;
+                g_wr_pal_src = 1;
             }
         }
     }
@@ -636,8 +811,16 @@ static void wr_load_pal(WrPal *out, int *light_out) {
         wcscpy(path, dir); wcscat(path, L"colors.txt");
         if (wr_read_file(path, cbuf, sizeof(cbuf)) >= 0) wr_parse_colors(cbuf, over);
     }
-    wr_build_pal(idx, over, out);
-    *light_out = WR_LIGHT[idx] ? 1 : 0;
+    base = WR_PALS[idx];
+    if (idx == 11 && g_wr.mac_light) { base = WR_PAL_MACLIGHT; g_wr_pal_src = 3; }
+    if (g_wr.atmos && idx == 0) {
+        /* 天气配色只认 normal 样式，且压过 colors.txt（上游 custom_colors 同理返回 None） */
+        base = WR_PAL_ATMOS[g_wr.atmos - 1];
+        for (i = 0; i < 8; i++) over[i] = 0xFFFFFFFFu;
+        g_wr_pal_src = 2;
+    }
+    wr_build_pal(base, over, out);
+    *light_out = color_lum(out->bg) >= 128 ? 1 : 0;
 }
 
 /* WinRust 条带在管时，底栏配色直接采用它的调色（不抓屏）；返回 0 = 交给抓屏采样 */
@@ -647,6 +830,21 @@ static int winrust_theme_apply(void) {
     HWND wr = g_target_mon ? winrust_bar_for_monitor(g_target_mon) : NULL;
     if (!wr && !(g_taskbar && winrust_is_host(g_taskbar))) return 0;
     wr_load_pal(&p, &light);
+    {
+        static unsigned long long last_sig = 0;
+        unsigned long long sig = (unsigned long long)g_wr_pal_src |
+                                 ((unsigned long long)g_wr.style << 3) | ((unsigned long long)g_wr.atmos << 8) |
+                                 ((unsigned long long)(p.bg & 0xFFFFFF) << 12) |
+                                 ((unsigned long long)(p.accent & 0xFFFFFF) << 38);
+        if (sig != last_sig) {
+            last_sig = sig;
+            wr_diag(L"[theme] src=%d style=%d(%hs) wl=%d atmos=%d mac_light=%d bg=%02lX%02lX%02lX accent=%02lX%02lX%02lX light=%d",
+                    g_wr_pal_src, g_wr.style, WR_STYLES[g_wr.style], g_wr_pal_src == 1, g_wr.atmos, g_wr.mac_light,
+                    (unsigned long)GetRValue(p.bg), (unsigned long)GetGValue(p.bg), (unsigned long)GetBValue(p.bg),
+                    (unsigned long)GetRValue(p.accent), (unsigned long)GetGValue(p.accent), (unsigned long)GetBValue(p.accent),
+                    light);
+        }
+    }
     g_theme.bar = p.bg;
     g_theme.dark = !light;
     g_theme.accent = p.accent;
@@ -1838,7 +2036,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.28"
+#define APP_VERSION L"5.29"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -2008,6 +2206,42 @@ static void diag_log(const wchar_t *fmt, ...) {
     diag_ts(ts, 48);
     swprintf(line, 2140, L"%ls %ls\r\n", ts, msg);
     diag_write(line);
+}
+
+/* v5.29：--diag-winrust 专用日志（独立文件 winrust-diag.log，不污染普通诊断日志）。
+ * 每轮记录：读到的 WinRust 设置、调色来源、检测到的条带 rect / 空白段 / 选用位置。 */
+static wchar_t g_wr_diag_path[MAX_PATH + 112];
+static void wr_diag(const wchar_t *fmt, ...) {
+    wchar_t msg[1024], line[1120], ts[48];
+    char u[4096];
+    va_list ap;
+    HANDLE f;
+    int m;
+    if (!g_wr_diag_on || !g_diag_ok || !g_diag_dir[0]) return;
+    va_start(ap, fmt);
+    vswprintf(msg, 1024, fmt, ap);
+    va_end(ap);
+    msg[1023] = 0;
+    diag_ts(ts, 48);
+    swprintf(line, 1120, L"%ls %ls\r\n", ts, msg);
+    if (!g_wr_diag_path[0]) swprintf(g_wr_diag_path, MAX_PATH + 112, L"%ls\\winrust-diag.log", g_diag_dir);
+    f = CreateFileW(g_wr_diag_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    {
+        LARGE_INTEGER sz;
+        sz.QuadPart = 0;
+        if (GetFileSizeEx(f, &sz) && sz.QuadPart == 0) {
+            DWORD w;
+            WriteFile(f, "\xEF\xBB\xBF", 3, &w, NULL);
+        }
+    }
+    m = WideCharToMultiByte(CP_UTF8, 0, line, -1, u, (int)sizeof(u), NULL, NULL);
+    if (m > 1) {
+        DWORD w;
+        WriteFile(f, u, (DWORD)(m - 1), &w, NULL);
+    }
+    CloseHandle(f);
 }
 
 static LONG WINAPI diag_crash_filter(EXCEPTION_POINTERS *ep) {
@@ -3441,15 +3675,38 @@ static HWND taskbar_for_monitor(HMONITOR mon) {
 static int winrust_bar_class(const wchar_t *cls) {
     return !wcscmp(cls, L"topbar") || !wcscmp(cls, L"topbar_second");
 }
+/* v5.29：虚拟桌面切换时窗口会被 DWM cloaked（IsWindowVisible 仍为真）——据此和 WinRust 同步隐藏 */
+static int window_cloaked(HWND h) {
+    typedef HRESULT (WINAPI *CloakFn)(HWND, DWORD, void *, DWORD);
+    static CloakFn fn = NULL;
+    static int tried = 0;
+    DWORD c = 0;
+    if (!h) return 0;
+    if (!tried) {
+        tried = 1;
+        HMODULE m = LoadLibraryW(L"dwmapi.dll");
+        if (m) fn = (CloakFn)(void *)GetProcAddress(m, "DwmGetWindowAttribute");
+    }
+    if (!fn) return 0;
+    if (fn(h, 14 /* DWMWA_CLOAKED */, &c, sizeof(c)) != 0) return 0;
+    return c != 0;
+}
 static int winrust_is_host(HWND h) {
     wchar_t cls[64];
     if (!h || !GetClassNameW(h, cls, 64)) return 0;
     return winrust_bar_class(cls);
 }
+static const wchar_t *winrust_class_of(HWND h) {
+    wchar_t cls[64];
+    if (!h || !GetClassNameW(h, cls, 64)) return L"?";
+    if (!wcscmp(cls, L"topbar")) return L"topbar";
+    if (!wcscmp(cls, L"topbar_second")) return L"topbar_second";
+    return L"other";
+}
 typedef struct { HMONITOR mon; HWND hit; } WrFind;
 static BOOL CALLBACK wr_enum_proc(HWND h, LPARAM lp) {
     WrFind *f = (WrFind *)lp;
-    if (!IsWindowVisible(h)) return TRUE;
+    if (!IsWindowVisible(h) || window_cloaked(h)) return TRUE;
     wchar_t cls[64];
     if (!GetClassNameW(h, cls, 64) || !winrust_bar_class(cls)) return TRUE;
     RECT r;
@@ -3457,26 +3714,46 @@ static BOOL CALLBACK wr_enum_proc(HWND h, LPARAM lp) {
     if (MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == f->mon) { f->hit = h; return FALSE; }
     return TRUE;
 }
+/* v5.29：每块屏分别缓存各自的条带窗口（顶栏 topbar / 副屏 topbar_second 各一个窗口）。
+   之前只缓存一块屏，多屏切换时就退化成每秒重新枚举。 */
+typedef struct { HMONITOR mon; HWND hwnd; } WrHostSlot;
+static WrHostSlot g_wr_hosts[8];
+static DWORD g_wr_next_scan;
 static HWND winrust_bar_for_monitor(HMONITOR mon) {
-    static HWND cache = NULL;
-    static HMONITOR cache_mon = NULL;
-    static DWORD next_scan = 0;
+    int i, slot = -1;
+    DWORD now;
     if (!mon) return NULL;
-    if (cache && cache_mon == mon && IsWindow(cache) && IsWindowVisible(cache)) return cache;
-    DWORD now = GetTickCount();
-    if (cache) {
-        cache = NULL;               /* 缓存失效（WinRust 退出/隐藏）：立即重扫一次 */
-    } else if (now < next_scan) {
-        return NULL;                /* 没有 WinRust 时最多每秒扫一次，别每 300ms EnumWindows */
+    for (i = 0; i < 8; i++) {
+        if (g_wr_hosts[i].mon == mon) { slot = i; break; }
     }
-    next_scan = now + 1000;
-    WrFind f;
-    f.mon = mon;
-    f.hit = NULL;
-    EnumWindows(wr_enum_proc, (LPARAM)&f);
-    cache = f.hit;
-    cache_mon = mon;
-    return f.hit;
+    if (slot >= 0 && g_wr_hosts[slot].hwnd) {
+        HWND h = g_wr_hosts[slot].hwnd;
+        if (IsWindow(h) && IsWindowVisible(h) && !window_cloaked(h)) return h;
+        g_wr_hosts[slot].hwnd = NULL;   /* 缓存失效（WinRust 退出/隐藏/切了虚拟桌面）：立即重扫 */
+        g_wr_next_scan = 0;
+    }
+    now = GetTickCount();
+    if (now < g_wr_next_scan) {
+        /* 曾在自动隐藏中消失的条带 300ms 再找；整机没 WinRust 时 1 秒找一次，别每 300ms EnumWindows */
+        return NULL;
+    }
+    {
+        WrFind f;
+        f.mon = mon;
+        f.hit = NULL;
+        EnumWindows(wr_enum_proc, (LPARAM)&f);
+        if (slot < 0) {
+            for (i = 0; i < 8; i++) {
+                if (!g_wr_hosts[i].mon && !g_wr_hosts[i].hwnd) { slot = i; break; }
+            }
+            if (slot < 0) { slot = 0; }
+            g_wr_hosts[slot].mon = mon;
+            g_wr_hosts[slot].hwnd = NULL;
+        }
+        g_wr_hosts[slot].hwnd = f.hit;
+        g_wr_next_scan = now + (f.hit ? 300 : 1000);
+        return f.hit;
+    }
 }
 /* 目标屏上的"任务栏条带"：有 WinRust 用它，否则用系统任务栏 */
 static HWND bar_host_for_monitor(HMONITOR mon) {
@@ -3597,15 +3874,29 @@ static void bar_layout(void) {
     InvalidateRect(g_bar, NULL, TRUE);
 }
 
-/* 覆盖任务栏时给窗口做个柔和的小圆角（背景色与任务栏一致，只削掉四角） */
+/* 覆盖任务栏时给窗口做个柔和的小圆角（背景色与任务栏一致，只削掉四角）。
+ * v5.29：在 WinRust 条带上时圆角跟它的主题走——按钮圆角 8dp（win7 7dp）、直角样式(square/win98/terminal)不削角、
+ *        悬浮条(dock/oxid/floating)按胶囊（半径 = 高的一半）。 */
 static void bar_round_region(void) {
     if (!g_bar) return;
     RECT rc;
     GetClientRect(g_bar, &rc);
     if (g_overlay && rc.right > 0 && rc.bottom > 0) {
-        int r = DP(10);
-        HRGN rgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, r, r);
-        if (rgn) SetWindowRgn(g_bar, rgn, TRUE);
+        int dia;
+        wr_cfg_load(0);
+        if (g_taskbar && winrust_is_host(g_taskbar)) {
+            if (g_wr.square) dia = 0;
+            else if (g_wr.side == 0 && (g_wr.style == 2 || g_wr.style == 11 || g_wr.floating || g_wr.float_dock)) dia = rc.bottom;
+            else dia = DP(g_wr.radius_dp * 2);
+        } else {
+            dia = DP(10);
+        }
+        if (dia <= 2) {
+            SetWindowRgn(g_bar, NULL, TRUE);
+        } else {
+            HRGN rgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, dia, dia);
+            if (rgn) SetWindowRgn(g_bar, rgn, TRUE);
+        }
     } else {
         SetWindowRgn(g_bar, NULL, TRUE);
     }
@@ -3690,12 +3981,17 @@ static int taskbar_is_xaml(HWND tb) {
 typedef struct { int side, x, w, top, bottom, outside; } BarPlace;
 
 /* 条带里哪些列是纯空白（没有图标/文字/托盘）：BitBlt 截下条带画面，逐列看竖直方向是否基本同色——
- * 图标/文字所在列颜色起伏大，空白列平坦。自己底栏占住的列算「占用」（看不见条带原内容，不能当空白）。 */
+ * 图标/文字所在列颜色起伏大，空白列平坦。自己底栏占住的列算「占用」（看不见条带原内容，不能当空白）。
+ * v5.29：① 齿轮区（WinRust 固定在条带左端 sc(6) 起 36dp 宽，GEAR_X=(6,36)）也算占用；
+ *        ② 平坦判定从「列内 max-min ≤ 36」改成「与列内主色偏离 > 28 的像素 ≤ 1」：
+ *           竖向渐变底/悬停底色也能容忍，抗锯齿边缘的一两个像素不会把整列误判成内容。 */
 typedef struct { int x0, x1; } WrRun;
 
-static int wr_scan_runs(const RECT *eff, WrRun *runs, int max_runs) {
+static int wr_scan_runs(const RECT *tr, const RECT *eff, WrRun *runs, int max_runs) {
     int w = eff->right - eff->left, h = eff->bottom - eff->top;
     int n = 0, x, y, edge, run0 = -1;
+    int gear_l = tr->left + DP(6), gear_r = tr->left + DP(6 + 36);
+    int use_gear = g_wr.gear && (tr->right - tr->left > tr->bottom - tr->top);
     RECT own;
     int own_ok;
     BITMAPINFO bmi;
@@ -3739,19 +4035,39 @@ static int wr_scan_runs(const RECT *eff, WrRun *runs, int max_runs) {
             int sx = eff->left + x;
             if (own_ok && sx >= own.left && sx < own.right) {
                 blank = 0;
+            } else if (use_gear && sx >= gear_l - DP(2) && sx < gear_r + DP(2)) {
+                blank = 0;
             } else {
-                int r0 = 255, r1 = 0, g0 = 255, g1 = 0, b0 = 255, b1 = 0;
+                int cnt[3][32];
+                long sum[3][32];
+                int mr = 0, mg = 0, mb = 0, out = 0, c, k;
+                memset(cnt, 0, sizeof(cnt));
+                memset(sum, 0, sizeof(sum));
                 for (y = edge; y < h - edge; y++) {
                     const unsigned char *px = (const unsigned char *)bits + ((size_t)y * (size_t)w + (size_t)x) * 4;
                     int bb = px[0], gg = px[1], rr = px[2];
-                    if (rr < r0) r0 = rr;
-                    if (rr > r1) r1 = rr;
-                    if (gg < g0) g0 = gg;
-                    if (gg > g1) g1 = gg;
-                    if (bb < b0) b0 = bb;
-                    if (bb > b1) b1 = bb;
+                    k = rr >> 3; cnt[0][k]++; sum[0][k] += rr;
+                    k = gg >> 3; cnt[1][k]++; sum[1][k] += gg;
+                    k = bb >> 3; cnt[2][k]++; sum[2][k] += bb;
                 }
-                blank = (r1 - r0 <= 36 && g1 - g0 <= 36 && b1 - b0 <= 36);
+                for (c = 0; c < 3; c++) {
+                    int best = 0, bk = 0, v;
+                    for (k = 0; k < 32; k++) {
+                        if (cnt[c][k] > best) { best = cnt[c][k]; bk = k; }
+                    }
+                    v = best ? (int)(sum[c][bk] / best) : 0;
+                    if (c == 0) mr = v; else if (c == 1) mg = v; else mb = v;
+                }
+                for (y = edge; y < h - edge; y++) {
+                    const unsigned char *px = (const unsigned char *)bits + ((size_t)y * (size_t)w + (size_t)x) * 4;
+                    int d = px[2] - mr;
+                    int d2;
+                    if (d < 0) d = -d;
+                    d2 = px[1] - mg; if (d2 < 0) d2 = -d2; if (d2 > d) d = d2;
+                    d2 = px[0] - mb; if (d2 < 0) d2 = -d2; if (d2 > d) d = d2;
+                    if (d > 28) out++;
+                }
+                blank = out <= 1;
             }
         }
         if (blank) {
@@ -3778,11 +4094,14 @@ static int wr_scan_runs(const RECT *eff, WrRun *runs, int max_runs) {
  * - 内容宽的悬浮条（dock / oxid / floating）：放到它左侧或右侧同一高度。
  * - 竖向条带（side=left/right）：放到它旁边。
  * - 条带被 auto-hide 移出屏幕：返回 0（隐藏底栏）。 */
-static int bar_place_winrust(HWND tb, BarPlace *p) {
+static int g_wr_dbg_kind, g_wr_dbg_runs; /* 诊断用：0=条带内/1=旁边(竖向)/2=悬浮旁/3=退相邻/4=放不下 */
+
+static int bar_place_winrust_impl(HWND tb, BarPlace *p) {
     RECT tr, eff, mon_r;
     MONITORINFO mi;
     HMONITOR mon;
     int ew, eh, barw, minw, barh, pad, inset;
+    int vert_by_cfg;
 
     if (!GetWindowRect(tb, &tr)) return 0;
     mon = MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST);
@@ -3795,15 +4114,21 @@ static int bar_place_winrust(HWND tb, BarPlace *p) {
     eh = eff.bottom - eff.top;
     if (ew < DP(8) || eh < DP(8)) return 0;
 
+    wr_cfg_load(0);
     barw = DP(bar_w_base());
     minw = DP(bar_min_w());
     barh = DP(bar_h_base());
     pad = DP(4);
-    inset = bar_rows() == 2 ? DP(1) : DP(3);
+    /* v5.29：上下内边距按 WinRust 自己的按钮内边距走（4dp，win7 5dp），底栏高度就跟着条带高度走 */
+    inset = bar_rows() == 2 ? DP(1) : DP(g_wr.inset_dp);
+    if (inset * 2 > eh - DP(18)) inset = DP(1);
+    g_wr_dbg_runs = 0;
+    g_wr_dbg_kind = 0;
+    vert_by_cfg = (g_wr.side == 1 || g_wr.side == 2) && ew <= eh * 2;
     p->outside = 0;
     p->side = 1;
 
-    if (ew <= eh) {
+    if (ew <= eh || vert_by_cfg) {
         /* 竖向条带：底栏放它旁边，保持横向 */
         int x, top = eff.top + DP(8);
         if (eff.left - mon_r.left >= barw + DP(8)) x = eff.left - DP(8) - barw;
@@ -3811,18 +4136,21 @@ static int bar_place_winrust(HWND tb, BarPlace *p) {
         else return 0;
         if (top + barh > mon_r.bottom - DP(4)) top = mon_r.bottom - DP(4) - barh;
         if (top < mon_r.top + DP(4)) top = mon_r.top + DP(4);
+        g_wr_dbg_kind = 1;
         p->x = x;
         p->w = barw;
         p->top = top;
         p->bottom = top + barh;
         return 1;
     }
-    if (tr.right - tr.left < (mon_r.right - mon_r.left) * 7 / 10) {
+    /* v5.29：悬浮条判定按 WinRust 的 dock() 口径（底部条带 + Dock/Mac 样式、floating、float-dock 选项）为主，
+     *        宽度比例兜底；只有旁边真的放得下才走「旁边」，否则继续按铺满条带探测空白段 */
+    if ((g_wr.side == 0 && (g_wr.style == 2 || g_wr.style == 11 || g_wr.floating || g_wr.float_dock) ||
+         tr.right - tr.left < (mon_r.right - mon_r.left) * 7 / 10) &&
+        (eff.left - mon_r.left >= barw + DP(8) || mon_r.right - eff.right >= barw + DP(8))) {
         /* 内容宽的悬浮条：放到它左侧或右侧，不盖图标 */
-        int x;
-        if (eff.left - mon_r.left >= barw + DP(8)) x = eff.left - DP(8) - barw;
-        else if (mon_r.right - eff.right >= barw + DP(8)) x = eff.right + DP(8);
-        else return 0;
+        int x = eff.left - mon_r.left >= barw + DP(8) ? eff.left - DP(8) - barw : eff.right + DP(8);
+        g_wr_dbg_kind = 2;
         p->x = x;
         p->w = barw;
         p->top = tr.top + inset;
@@ -3832,7 +4160,8 @@ static int bar_place_winrust(HWND tb, BarPlace *p) {
 
     {
         WrRun runs[64];
-        int nr = wr_scan_runs(&eff, runs, 64);
+        int nr = wr_scan_runs(&tr, &eff, runs, 64);
+        g_wr_dbg_runs = nr;
         RECT br;
         int bar_vis, k, best = -1, bestd = 0x7fffffff, need;
 
@@ -3892,9 +4221,41 @@ static int bar_place_winrust(HWND tb, BarPlace *p) {
             p->x = x;
             p->w = barw;
             p->outside = 1;
+            g_wr_dbg_kind = 3;
             return 1;
         }
     }
+}
+
+/* v5.29：--diag-winrust 用——落位结果有变化就记一行（宿主 rect、空白段数、选用位置、类型） */
+static int bar_place_winrust(HWND tb, BarPlace *p) {
+    static RECT ltr, lp;
+    static int lok = -1, lkind = -1, lruns = -1;
+    static DWORD lsum = 0;
+    RECT tr;
+    DWORD now = GetTickCount();
+    int ok = bar_place_winrust_impl(tb, p);
+    int changed;
+    if (GetWindowRect(tb, &tr) == 0) memset(&tr, 0, sizeof(tr));
+    if (ok) {
+        lp.left = p->x; lp.right = p->w; lp.top = p->top; lp.bottom = p->bottom;
+    }
+    changed = ok != lok || !EqualRect(&tr, &ltr) ||
+              (ok && (lp.left != p->x || lp.right != p->w || lp.top != p->top || lp.bottom != p->bottom)) ||
+              g_wr_dbg_kind != lkind || g_wr_dbg_runs != lruns;
+    if (changed || now - lsum >= 10000) {
+        if (ok) {
+            wr_diag(L"[place] host=%ls tr=(%d,%d,%d,%d) kind=%d runs=%d → x=%d w=%d y=%d..%d outside=%d",
+                    winrust_class_of(tb), (int)tr.left, (int)tr.top, (int)tr.right, (int)tr.bottom,
+                    g_wr_dbg_kind, g_wr_dbg_runs, p->x, p->w, p->top, p->bottom, p->outside);
+        } else {
+            wr_diag(L"[place] host=%ls tr=(%d,%d,%d,%d) kind=%d runs=%d → none",
+                    winrust_class_of(tb), (int)tr.left, (int)tr.top, (int)tr.right, (int)tr.bottom,
+                    g_wr_dbg_kind, g_wr_dbg_runs);
+        }
+        ltr = tr; lok = ok; lkind = g_wr_dbg_kind; lruns = g_wr_dbg_runs; lsum = now;
+    }
+    return ok;
 }
 
 /* 计算覆盖层落位：
@@ -4002,24 +4363,67 @@ static int foreground_is_fullscreen(void) {
 /* 每 300ms 跟着任务栏走：位置/显隐（任务栏自动隐藏）、全屏程序时让位。
  * 位置带防抖：新位置要连续稳定 1 秒才应用（首次就位/窗口不可见时立即应用），
  * 避免任务栏瞬时变化导致条左右跳。 */
+/* v5.29：事件驱动——落位/截屏只在「条带 rect 变了、宿主换了、WinRust 设置变了、或兜底周期(1.2s；自动隐藏时 400ms)
+ * 到了」才重算；其余 tick 只做便宜的可见性/全屏判断。条带在滑动（自动隐藏）时把轮询临时加密到 70ms 跟住动画。 */
+static int      g_ovp_valid, g_ovp_ok;
+static HWND     g_ovp_tb;
+static RECT     g_ovp_tr;
+static BarPlace g_ovp_p;
+static DWORD    g_ovp_tick;
+static unsigned g_ovp_cfg_gen;
+static DWORD    g_ov_fast_until;
+static int      g_tick_ms_cur = 300;
+
+static void overlay_pace(int moving) {
+    DWORD now = GetTickCount();
+    int want;
+    if (!g_app) return;
+    if (moving) g_ov_fast_until = now + 700;
+    want = now < g_ov_fast_until ? 70 : 300;
+    if (want != g_tick_ms_cur) {
+        g_tick_ms_cur = want;
+        SetTimer(g_app, TIMER_TICK, (UINT)want, NULL);
+    }
+}
+
 static void overlay_update(void) {
     if (!g_overlay || !g_bar) return;
     HWND tb = g_taskbar;
     BarPlace p;
-    RECT want;
-    int want_show = 0;
+    RECT want, tr;
+    int want_show = 0, have_tr = 0, rect_changed;
+    DWORD now = GetTickCount();
+
     memset(&p, 0, sizeof(p));
-    if (tb && bar_place_calc(tb, &p)) {
+    memset(&tr, 0, sizeof(tr));
+    wr_cfg_load(0);
+    if (tb) have_tr = GetWindowRect(tb, &tr) != 0;
+    rect_changed = !g_ovp_valid || g_ovp_tb != tb || !have_tr || !EqualRect(&tr, &g_ovp_tr);
+    overlay_pace(rect_changed);
+
+    if (rect_changed || g_ovp_cfg_gen != g_wr_cfg_gen ||
+        (DWORD)(now - g_ovp_tick) >= (g_wr.autohide ? 400u : 1200u)) {
+        memset(&p, 0, sizeof(p));
+        g_ovp_ok = tb && bar_place_calc(tb, &p);
+        g_ovp_p = p;
+        g_ovp_tb = tb;
+        g_ovp_valid = 1;
+        g_ovp_tick = now;
+        g_ovp_cfg_gen = g_wr_cfg_gen;
+        g_ovp_tr = tr;
+    }
+    p = g_ovp_p;
+    if (tb && g_ovp_ok) {
         want.left = p.x;
         want.right = p.x + p.w;
         want.top = p.top;
         want.bottom = p.bottom;
-        RECT tr, inter;
-        if (GetWindowRect(tb, &tr)) {
+        if (have_tr) {
             HMONITOR mon = MonitorFromRect(&tr, MONITOR_DEFAULTTONEAREST);
             MONITORINFO mi;
+            RECT inter;
             mi.cbSize = sizeof(mi);
-            int vis = IsWindowVisible(tb) && GetMonitorInfoW(mon, &mi);
+            int vis = IsWindowVisible(tb) && !window_cloaked(tb) && GetMonitorInfoW(mon, &mi);
             if (vis) {
                 if (p.outside) {
                     /* 退到条带相邻位置：条带本体在屏上就显示 */
@@ -4119,6 +4523,7 @@ static void bar_attach(void) {
     g_taskbar = NULL;
     g_overlay_applied = 0;
     g_ov_cand_valid = 0;
+    g_ovp_valid = 0;   /* v5.29：落位缓存失效，下一个 tick 重新算 */
     HWND prev_host = g_attach_host;
     HWND tb = bar_host_for_monitor(g_target_mon);
     g_attach_host = tb;
@@ -5739,7 +6144,9 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (g_msg_wr_style && msg == g_msg_wr_style) {
-        /* WinRust 换了样式/配色：重读它的调色文件并重画 */
+        /* WinRust 换了样式/配色：立即重读它的设置与调色文件并重画，落位缓存作废（v5.29） */
+        wr_cfg_load(1);
+        g_ovp_valid = 0;
         theme_refresh();
         return 0;
     }
@@ -6099,7 +6506,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.28");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.29");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -6368,6 +6775,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     const wchar_t *cmdline = GetCommandLineW();
     int crash_test_now = wcsstr(cmdline, L"--crash-test-now") != NULL;
     int crash_test = crash_test_now || wcsstr(cmdline, L"--crash-test") != NULL;
+    g_wr_diag_on = wcsstr(cmdline, L"--diag-winrust") != NULL;   /* v5.29：WinRust 落位/配色诊断日志 */
 
     HANDLE mtx = CreateMutexW(NULL, TRUE, L"ExcelCalcSingleInstance");
     if (mtx && GetLastError() == ERROR_ALREADY_EXISTS && crash_test) {
