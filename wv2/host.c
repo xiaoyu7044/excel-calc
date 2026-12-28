@@ -146,6 +146,7 @@ static HANDLE g_dict_proc = NULL;                  /* 单位词典编辑器进�
 static DWORD g_last_hide_tick = 0;
 static DWORD g_copied_tick = 0;
 static UINT g_taskbar_created = 0;
+static UINT g_msg_wr_style = 0;   /* WinRust 换样式/配色时广播的注册消息 */
 static NOTIFYICONDATAW g_nid;
 static wchar_t g_last_result[96] = L"";
 static wchar_t g_result_text[96] = L""; /* 自绘的结果文字（含「= 错误」） */
@@ -232,6 +233,7 @@ static void cfg_save_pin(int on);
 static int taskbar_covered(HWND tb);
 static HWND taskbar_for_monitor(HMONITOR mon);
 static HWND bar_host_for_monitor(HMONITOR mon);
+static HWND winrust_bar_for_monitor(HMONITOR mon);
 static int winrust_is_host(HWND h);
 void tray_add(void);
 
@@ -373,6 +375,297 @@ static COLORREF mix_color(COLORREF base, COLORREF other, int pct) {
     return RGB(r, g, b);
 }
 
+/* ---------- WinRust 主题 ----------
+ * 读 %ProgramData%\WinRust 下的 style.txt / colors.txt，按 WinRust 自家调色表
+ * （common/src/style/palette.rs 的 14 套）和派生规则（改过 bg/text 时 line/hover/active/dim 由二者混出）
+ * 算出同色配色，底栏与条带完全同色、不再靠抓屏采样（bar-opacity 不跟，底栏始终实底）。
+ * windows-looks.txt 启用两套内置样式/保存的主题时，按 Windows 明暗选同一套。 */
+typedef struct { COLORREF bg, line, hover, active, accent, text, dim; } WrPal;
+
+/* 与 WinRust PALS 同序：normal/terminal/dock/tiling/road/ruby/win98/win7/win7-dark/
+   win11-light/win11-dark/oxid/sakura/lagoon；0xRRGGBB = {bg,line,hover,active,accent,text,dim} */
+static const unsigned WR_PALS[14][7] = {
+    { 0x161618, 0x2E2E32, 0x242428, 0x2C2C31, 0x0A84FF, 0xF5F5F7, 0x8E8E93 },
+    { 0x080B09, 0x1E3023, 0x101C14, 0x16261B, 0x4ADE80, 0xCCE8D4, 0x62846C },
+    { 0x111219, 0x282A38, 0x1D1F2A, 0x252836, 0x7C86FF, 0xF0F1F6, 0x8A8EA0 },
+    { 0x101114, 0x26282E, 0x1B1D22, 0x23252B, 0xF5B652, 0xE0E2E7, 0x787D8A },
+    { 0xF7F5F0, 0xE2DCCF, 0xEEE9DE, 0xE8E1D2, 0xB08634, 0x1C1A16, 0x7C7568 },
+    { 0x1A070D, 0x481624, 0x2E0D18, 0x3C111F, 0xE83454, 0xFCEEF1, 0xB27E8B },
+    { 0xC0C0C0, 0x808080, 0xD4D0C8, 0xA0A0A0, 0x000080, 0x000000, 0x404040 },
+    { 0x263E5C, 0x5C7A9E, 0x3A5A80, 0x4E739E, 0x70C8FF, 0xFFFFFF, 0xB8C9DE },
+    { 0x12141A, 0x2E333F, 0x21252F, 0x2D3341, 0x589CFF, 0xF3F5F9, 0x969EAE },
+    { 0xF3F3F3, 0xE5E5E5, 0xEAEAEA, 0xD6D6D6, 0x0067C0, 0x1A1A1A, 0x616161 },
+    { 0x202020, 0x3B3B3B, 0x2A2A2A, 0x333333, 0x60CDFF, 0xFFFFFF, 0x9D9D9D },
+    { 0x1E1E20, 0x3E3E42, 0x323236, 0x404044, 0x0A84FF, 0xF2F2F7, 0x98989E },
+    { 0xFDF0F5, 0xF3CDDC, 0xF9E2EC, 0xF4D4E2, 0xD63379, 0x3A1828, 0x8E5C70 },
+    { 0x061E22, 0x184A50, 0x0C3036, 0x123E45, 0x2DD4BF, 0xE2FAF7, 0x80B0B2 },
+};
+static const char *const WR_STYLES[14] = {
+    "normal", "terminal", "dock", "tiling", "road", "ruby", "win98", "win7",
+    "win7-dark", "win11-light", "win11-dark", "oxid", "sakura", "lagoon"
+};
+static const unsigned char WR_LIGHT[14] = { 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0 };
+
+static COLORREF wr_c(unsigned v) { return RGB((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF); }
+
+static int wr_read_file(const wchar_t *path, char *buf, int cap) {
+    DWORD n = 0;
+    if (cap <= 4) return -1;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    BOOL ok = ReadFile(h, buf, (DWORD)(cap - 1), &n, NULL);
+    CloseHandle(h);
+    if (!ok) return -1;
+    if (n > (DWORD)(cap - 1)) n = (DWORD)(cap - 1);
+    buf[n] = 0;
+    if ((unsigned char)buf[0] == 0xEF && (unsigned char)buf[1] == 0xBB && (unsigned char)buf[2] == 0xBF)
+        memmove(buf, buf + 3, (size_t)n - 2);
+    return (int)strlen(buf);
+}
+
+static int wr_ci_eq(const char *a, const char *b) {
+    while (*a == ' ' || *a == '\t' || *a == '\r' || *a == '\n') a++;
+    while (*b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    while (*a == ' ' || *a == '\t' || *a == '\r' || *a == '\n') a++;
+    return *a == 0;
+}
+
+static int wr_style_idx(const char *name) {
+    int i;
+    if (wr_ci_eq(name, "macos")) return 11;
+    for (i = 0; i < 14; i++) if (wr_ci_eq(name, WR_STYLES[i])) return i;
+    return 0;
+}
+
+static int wr_hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* 解析 colors.txt / themes.txt 里的 `bg=RRGGBB;text=RRGGBB;...`；未出现的项 = 0xFFFFFFFF */
+static void wr_parse_colors(const char *text, unsigned over[8]) {
+    static const char *const names[8] = { "bg", "line", "hover", "active", "accent", "text", "dim", "icon" };
+    int i;
+    for (i = 0; i < 8; i++) over[i] = 0xFFFFFFFFu;
+    while (text && *text) {
+        const char *eol = text;
+        const char *eq = text;
+        while (*eol && *eol != '\n' && *eol != ';') eol++;
+        while (eq < eol && *eq != '=') eq++;
+        if (eq < eol) {
+            const char *k = text, *ke = eq, *v = eq + 1, *ve = eol;
+            while (k < ke && (*k == ' ' || *k == '\t' || *k == '\r')) k++;
+            while (ke > k && (ke[-1] == ' ' || ke[-1] == '\t' || ke[-1] == '\r')) ke--;
+            while (v < ve && (*v == ' ' || *v == '\t' || *v == '\r')) v++;
+            while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t' || ve[-1] == '\r')) ve--;
+            int ki = -1;
+            for (i = 0; i < 8; i++) {
+                size_t nl = strlen(names[i]);
+                if ((size_t)(ke - k) == nl && !strncmp(k, names[i], nl)) { ki = i; break; }
+            }
+            if (ki >= 0) {
+                unsigned v32 = 0;
+                int nd = 0, ok = 1;
+                for (; v < ve; v++) {
+                    int d = wr_hexval(*v);
+                    if (d < 0 || nd >= 6) { ok = 0; break; }
+                    v32 = (v32 << 4) | (unsigned)d;
+                    nd++;
+                }
+                if (ok && nd >= 1) over[ki] = v32;
+            }
+        }
+        text = *eol ? eol + 1 : eol;
+    }
+}
+
+static COLORREF wr_mix(COLORREF a, COLORREF b, double t) {
+    double r = GetRValue(a) + (GetRValue(b) - GetRValue(a)) * t;
+    double g = GetGValue(a) + (GetGValue(b) - GetGValue(a)) * t;
+    double bl = GetBValue(a) + (GetBValue(b) - GetBValue(a)) * t;
+    int ir = (int)(r + 0.5), ig = (int)(g + 0.5), ib = (int)(bl + 0.5);
+    if (ir < 0) ir = 0; if (ir > 255) ir = 255;
+    if (ig < 0) ig = 0; if (ig > 255) ig = 255;
+    if (ib < 0) ib = 0; if (ib > 255) ib = 255;
+    return RGB(ir, ig, ib);
+}
+
+static void wr_build_pal(int idx, const unsigned over[8], WrPal *out) {
+    WrPal base;
+    base.bg = wr_c(WR_PALS[idx][0]);
+    base.line = wr_c(WR_PALS[idx][1]);
+    base.hover = wr_c(WR_PALS[idx][2]);
+    base.active = wr_c(WR_PALS[idx][3]);
+    base.accent = wr_c(WR_PALS[idx][4]);
+    base.text = wr_c(WR_PALS[idx][5]);
+    base.dim = wr_c(WR_PALS[idx][6]);
+    COLORREF bg = over[0] != 0xFFFFFFFFu ? wr_c(over[0]) : base.bg;
+    COLORREF text = over[5] != 0xFFFFFFFFu ? wr_c(over[5]) : base.text;
+    int derive = over[0] != 0xFFFFFFFFu || over[5] != 0xFFFFFFFFu;
+    out->bg = bg;
+    out->text = text;
+    out->line = over[1] != 0xFFFFFFFFu ? wr_c(over[1]) : (derive ? wr_mix(bg, text, 0.12) : base.line);
+    out->hover = over[2] != 0xFFFFFFFFu ? wr_c(over[2]) : (derive ? wr_mix(bg, text, 0.07) : base.hover);
+    out->active = over[3] != 0xFFFFFFFFu ? wr_c(over[3]) : (derive ? wr_mix(bg, text, 0.12) : base.active);
+    out->accent = over[4] != 0xFFFFFFFFu ? wr_c(over[4]) : base.accent;
+    out->dim = over[6] != 0xFFFFFFFFu ? wr_c(over[6]) : (derive ? wr_mix(bg, text, 0.55) : base.dim);
+}
+
+/* themes.txt：`name<TAB>style<TAB>opacity<TAB>colors`，按名字找保存的主题（windows-looks 引用时用） */
+static int wr_find_theme(const char *text, const char *name, int *style_idx, unsigned over[8]) {
+    size_t nl = strlen(name);
+    while (text && *text) {
+        const char *eol = text;
+        const char *f1 = text, *f1e = text;
+        while (*eol && *eol != '\n') eol++;
+        while (f1e < eol && *f1e != '\t') f1e++;
+        const char *f2 = f1e < eol ? f1e + 1 : eol, *f2e = f2;
+        while (f2e < eol && *f2e != '\t') f2e++;
+        const char *f3 = f2e < eol ? f2e + 1 : eol, *f3e = f3;
+        while (f3e < eol && *f3e != '\t') f3e++;
+        const char *f4 = f3e < eol ? f3e + 1 : eol;
+        const char *ne = f1e;
+        while (ne > f1 && ne[-1] == '\r') ne--;
+        if ((size_t)(ne - f1) == nl && !strncmp(f1, name, nl)) {
+            char st[64];
+            int sl = (int)(f2e - f2);
+            if (sl > 63) sl = 63;
+            if (sl < 0) sl = 0;
+            memcpy(st, f2, (size_t)sl);
+            st[sl] = 0;
+            wr_parse_colors(f4, over);
+            *style_idx = wr_style_idx(st);
+            return 1;
+        }
+        text = *eol ? eol + 1 : eol;
+    }
+    return 0;
+}
+
+/* 读 WinRust 的当前样式与配色；文件不存在时按 WinRust 默认（normal 调色）来 */
+static void wr_load_pal(WrPal *out, int *light_out) {
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    static char cbuf[16384], tbuf[16384], lbuf[2048], sbuf[2048];
+    static unsigned over[8];
+    int i, idx = 0, wl_active = 0;
+    DWORD n = GetEnvironmentVariableW(L"ProgramData", dir, MAX_PATH);
+    if (!n || n >= MAX_PATH - 16) { wcsncpy(dir, L"C:\\ProgramData", MAX_PATH - 1); dir[MAX_PATH - 1] = 0; }
+    if (dir[0] && dir[wcslen(dir) - 1] != L'\\') wcscat(dir, L"\\");
+    wcscat(dir, L"WinRust\\");
+
+    for (i = 0; i < 8; i++) over[i] = 0xFFFFFFFFu;
+    {
+        wchar_t envs[64];
+        DWORD en = GetEnvironmentVariableW(L"WINRUST_STYLE", envs, 64);
+        if (en > 0 && en < 64) {
+            char sname[64];
+            WideCharToMultiByte(CP_UTF8, 0, envs, -1, sname, sizeof(sname), NULL, NULL);
+            idx = wr_style_idx(sname);
+        } else {
+            wcscpy(path, dir); wcscat(path, L"style.txt");
+            if (wr_read_file(path, sbuf, sizeof(sbuf)) >= 0) idx = wr_style_idx(sbuf);
+        }
+    }
+
+    wcscpy(path, dir); wcscat(path, L"windows-looks.txt");
+    if (wr_read_file(path, lbuf, sizeof(lbuf)) >= 0) {
+        char ln[128] = "", dn[128] = "";
+        const char *s = lbuf;
+        while (*s) {
+            const char *e = s;
+            const char *v = NULL;
+            int vlen;
+            while (*e && *e != '\n') e++;
+            if (!strncmp(s, "light=", 6)) v = s + 6;
+            else if (!strncmp(s, "dark=", 5)) v = s + 5;
+            if (v) {
+                const char *ve = e;
+                /* 与 WinRust 同口径：值原样取 '=' 之后（内置样式名以 \t 开头，不能吞空白），只去行尾 \r */
+                while (ve > v && ve[-1] == '\r') ve--;
+                vlen = (int)(ve - v);
+                if (vlen > 127) vlen = 127;
+                if (s[0] == 'l') { memcpy(ln, v, (size_t)vlen); ln[vlen] = 0; }
+                else { memcpy(dn, v, (size_t)vlen); dn[vlen] = 0; }
+            }
+            s = *e ? e + 1 : e;
+        }
+        /* 与 WinRust 同规则：两套都得解析得出才生效；WINRUST_STYLE 预览时不跟随 */
+        wchar_t envs[8];
+        DWORD en = GetEnvironmentVariableW(L"WINRUST_STYLE", envs, 8);
+        if (ln[0] && dn[0] && en == 0) {
+            int idxs[2] = { -1, -1 };
+            unsigned overs[2][8];
+            int which, ok2 = 1;
+            for (which = 0; which < 2; which++) {
+                const char *name = which ? dn : ln;
+                int j;
+                for (j = 0; j < 8; j++) overs[which][j] = 0xFFFFFFFFu;
+                if (name[0] == '\t') {
+                    int si = wr_style_idx(name + 1);
+                    if (si == 0 && !wr_ci_eq(name + 1, "normal")) ok2 = 0;
+                    idxs[which] = si;
+                } else {
+                    wcscpy(path, dir); wcscat(path, L"themes.txt");
+                    if (wr_read_file(path, tbuf, sizeof(tbuf)) >= 0 && wr_find_theme(tbuf, name, &idxs[which], overs[which])) {
+                        /* ok */
+                    } else ok2 = 0;
+                }
+            }
+            if (ok2) {
+                DWORD lv = 1;
+                int pick;
+                reg_read_dword(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", &lv);
+                pick = lv ? 0 : 1;
+                idx = idxs[pick];
+                memcpy(over, overs[pick], sizeof(over));
+                wl_active = 1;
+            }
+        }
+    }
+    if (!wl_active) {
+        for (i = 0; i < 8; i++) over[i] = 0xFFFFFFFFu;
+        wcscpy(path, dir); wcscat(path, L"colors.txt");
+        if (wr_read_file(path, cbuf, sizeof(cbuf)) >= 0) wr_parse_colors(cbuf, over);
+    }
+    wr_build_pal(idx, over, out);
+    *light_out = WR_LIGHT[idx] ? 1 : 0;
+}
+
+/* WinRust 条带在管时，底栏配色直接采用它的调色（不抓屏）；返回 0 = 交给抓屏采样 */
+static int winrust_theme_apply(void) {
+    WrPal p;
+    int light = 0;
+    HWND wr = g_target_mon ? winrust_bar_for_monitor(g_target_mon) : NULL;
+    if (!wr && !(g_taskbar && winrust_is_host(g_taskbar))) return 0;
+    wr_load_pal(&p, &light);
+    g_theme.bar = p.bg;
+    g_theme.dark = !light;
+    g_theme.accent = p.accent;
+    g_theme.text = p.text;
+    g_theme.muted = p.dim;
+    g_theme.border = p.line;
+    g_theme.hover = p.hover;
+    g_theme.edit_bg = light ? RGB(255, 255, 255) : mix_color(p.bg, p.text, 6);
+    g_theme.edit_border = p.line;
+    g_theme.ok = light ? RGB(16, 124, 16) : RGB(48, 209, 88);
+    g_theme.err = light ? RGB(185, 28, 28) : RGB(255, 69, 58);
+    g_theme.panel_bg = light ? RGB(255, 255, 255) : mix_color(p.bg, p.text, 6);
+    g_theme.panel_border = p.line;
+    g_tb_l = p.bg;
+    g_tb_r = p.bg;
+    g_tb_valid = 1;
+    return 1;
+}
+
 /* 由任务栏实际底色派生整条底栏的配色：深浅/文字/描边/悬停都跟着走，不再写死白底或黑底 */
 static void bar_colors_from_taskbar(COLORREF l, COLORREF r) {
     COLORREF bg = RGB((GetRValue(l) + GetRValue(r)) / 2,
@@ -470,7 +763,9 @@ static int theme_refresh(void) {
     Theme old = g_theme;
     theme_load();
     COLORREF l, r;
-    if (taskbar_sample_colors(&l, &r)) {
+    if (winrust_theme_apply()) {
+        /* WinRust 条带在管：配色直接读它自己的调色文件（不抓屏，不跟 bar-opacity） */
+    } else if (taskbar_sample_colors(&l, &r)) {
         g_tb_l = l;
         g_tb_r = r;
         g_tb_valid = 1;
@@ -1543,7 +1838,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.27"
+#define APP_VERSION L"5.28"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -3158,7 +3453,7 @@ static BOOL CALLBACK wr_enum_proc(HWND h, LPARAM lp) {
     wchar_t cls[64];
     if (!GetClassNameW(h, cls, 64) || !winrust_bar_class(cls)) return TRUE;
     RECT r;
-    if (!GetWindowRect(h, &r) || r.right - r.left <= r.bottom - r.top) return TRUE; /* 竖向条不认 */
+    if (!GetWindowRect(h, &r) || r.right - r.left <= 0 || r.bottom - r.top <= 0) return TRUE;
     if (MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == f->mon) { f->hit = h; return FALSE; }
     return TRUE;
 }
@@ -3391,38 +3686,215 @@ static int taskbar_is_xaml(HWND tb) {
     return FindWindowExW(tb, NULL, L"Windows.UI.Composition.DesktopWindowContentBridge", NULL) != NULL;
 }
 
-/* 覆盖层落位方案 */
-typedef struct { int side, x, w, top, bottom; } BarPlace;
+/* 覆盖层落位方案（outside=1：条带里放不下，退到了条带相邻位置） */
+typedef struct { int side, x, w, top, bottom, outside; } BarPlace;
 
-/* WinRust 条带里的落位：条带通常铺满整屏、左端是空白区 → 贴左端放；
-   若是居中的窄条（dock / 自适应宽度），放到它左侧同一高度的空区，免得盖住它的图标。 */
-static int bar_place_winrust(HWND tb, BarPlace *p) {
-    RECT tr;
-    if (!GetWindowRect(tb, &tr)) return 0;
-    int tw = tr.right - tr.left, th = tr.bottom - tr.top;
-    if (tw <= th) return 0;
-    int barw = DP(bar_w_base()), minw = DP(bar_min_w());
-    MONITORINFO mi;
-    mi.cbSize = sizeof(mi);
-    int ml = tr.left, mr = tr.right;
-    HMONITOR mon = MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST);
-    if (mon && GetMonitorInfoW(mon, &mi)) { ml = mi.rcMonitor.left; mr = mi.rcMonitor.right; }
-    int w = barw, x;
-    if (tr.left - ml >= barw + DP(8)) {
-        x = tr.left - DP(8) - barw;
-    } else {
-        w = mr - tr.left - DP(8);
-        if (w > barw) w = barw;
-        if (w < minw) return 0;
-        x = tr.left + DP(8);
+/* 条带里哪些列是纯空白（没有图标/文字/托盘）：BitBlt 截下条带画面，逐列看竖直方向是否基本同色——
+ * 图标/文字所在列颜色起伏大，空白列平坦。自己底栏占住的列算「占用」（看不见条带原内容，不能当空白）。 */
+typedef struct { int x0, x1; } WrRun;
+
+static int wr_scan_runs(const RECT *eff, WrRun *runs, int max_runs) {
+    int w = eff->right - eff->left, h = eff->bottom - eff->top;
+    int n = 0, x, y, edge, run0 = -1;
+    RECT own;
+    int own_ok;
+    BITMAPINFO bmi;
+    void *bits = NULL;
+    HDC sdc, mdc;
+    HBITMAP bmp;
+    HGDIOBJ old;
+
+    if (w < 8 || h < 12 || max_runs < 1) return 0;
+    memset(&own, 0, sizeof(own));
+    own_ok = g_bar && IsWindowVisible(g_bar) && GetWindowRect(g_bar, &own) &&
+             own.bottom > eff->top && own.top < eff->bottom;
+    sdc = GetDC(NULL);
+    if (!sdc) return 0;
+    mdc = CreateCompatibleDC(sdc);
+    memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    bmp = mdc ? CreateDIBSection(sdc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0) : NULL;
+    if (!mdc || !bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        if (mdc) DeleteDC(mdc);
+        ReleaseDC(NULL, sdc);
+        return 0;
     }
-    int inset = bar_rows() == 2 ? DP(1) : DP(3);
+    old = SelectObject(mdc, bmp);
+    BitBlt(mdc, 0, 0, w, h, sdc, eff->left, eff->top, SRCCOPY | CAPTUREBLT);
+    GdiFlush();
+
+    edge = h / 10;
+    if (edge < 2) edge = 2;
+    if (edge > h / 3) edge = h / 3;
+
+    for (x = 0; x <= w; x++) {
+        int blank = 0;
+        if (x < w) {
+            int sx = eff->left + x;
+            if (own_ok && sx >= own.left && sx < own.right) {
+                blank = 0;
+            } else {
+                int r0 = 255, r1 = 0, g0 = 255, g1 = 0, b0 = 255, b1 = 0;
+                for (y = edge; y < h - edge; y++) {
+                    const unsigned char *px = (const unsigned char *)bits + ((size_t)y * (size_t)w + (size_t)x) * 4;
+                    int bb = px[0], gg = px[1], rr = px[2];
+                    if (rr < r0) r0 = rr;
+                    if (rr > r1) r1 = rr;
+                    if (gg < g0) g0 = gg;
+                    if (gg > g1) g1 = gg;
+                    if (bb < b0) b0 = bb;
+                    if (bb > b1) b1 = bb;
+                }
+                blank = (r1 - r0 <= 36 && g1 - g0 <= 36 && b1 - b0 <= 36);
+            }
+        }
+        if (blank) {
+            if (run0 < 0) run0 = x;
+        } else if (run0 >= 0) {
+            if (n < max_runs) {
+                runs[n].x0 = eff->left + run0;
+                runs[n].x1 = eff->left + x;
+                n++;
+            }
+            run0 = -1;
+        }
+    }
+    SelectObject(mdc, old);
+    DeleteObject(bmp);
+    DeleteDC(mdc);
+    ReleaseDC(NULL, sdc);
+    return n;
+}
+
+/* WinRust 条带的落位：
+ * - 铺满整屏的横向条带（normal/win7/win11/road/tiling…）：放进条带的空白列区间；原位两侧还留白就不动
+ *   （图标增减时不去乱跑），否则挑离原位最近的一段空白；条带里放不下就退到条带相邻位置（不压条带内容）。
+ * - 内容宽的悬浮条（dock / oxid / floating）：放到它左侧或右侧同一高度。
+ * - 竖向条带（side=left/right）：放到它旁边。
+ * - 条带被 auto-hide 移出屏幕：返回 0（隐藏底栏）。 */
+static int bar_place_winrust(HWND tb, BarPlace *p) {
+    RECT tr, eff, mon_r;
+    MONITORINFO mi;
+    HMONITOR mon;
+    int ew, eh, barw, minw, barh, pad, inset;
+
+    if (!GetWindowRect(tb, &tr)) return 0;
+    mon = MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST);
+    mi.cbSize = sizeof(mi);
+    if (!mon || !GetMonitorInfoW(mon, &mi)) return 0;
+    mon_r = mi.rcMonitor;
+    /* 只认屏幕上看得见的那一段（auto-hide 滑出/滑入时窗口还在，只是大部分移到了屏外） */
+    if (!IntersectRect(&eff, &tr, &mon_r)) return 0;
+    ew = eff.right - eff.left;
+    eh = eff.bottom - eff.top;
+    if (ew < DP(8) || eh < DP(8)) return 0;
+
+    barw = DP(bar_w_base());
+    minw = DP(bar_min_w());
+    barh = DP(bar_h_base());
+    pad = DP(4);
+    inset = bar_rows() == 2 ? DP(1) : DP(3);
+    p->outside = 0;
     p->side = 1;
-    p->x = x;
-    p->w = w;
-    p->top = tr.top + inset;
-    p->bottom = tr.bottom - inset;
-    return 1;
+
+    if (ew <= eh) {
+        /* 竖向条带：底栏放它旁边，保持横向 */
+        int x, top = eff.top + DP(8);
+        if (eff.left - mon_r.left >= barw + DP(8)) x = eff.left - DP(8) - barw;
+        else if (mon_r.right - eff.right >= barw + DP(8)) x = eff.right + DP(8);
+        else return 0;
+        if (top + barh > mon_r.bottom - DP(4)) top = mon_r.bottom - DP(4) - barh;
+        if (top < mon_r.top + DP(4)) top = mon_r.top + DP(4);
+        p->x = x;
+        p->w = barw;
+        p->top = top;
+        p->bottom = top + barh;
+        return 1;
+    }
+    if (tr.right - tr.left < (mon_r.right - mon_r.left) * 7 / 10) {
+        /* 内容宽的悬浮条：放到它左侧或右侧，不盖图标 */
+        int x;
+        if (eff.left - mon_r.left >= barw + DP(8)) x = eff.left - DP(8) - barw;
+        else if (mon_r.right - eff.right >= barw + DP(8)) x = eff.right + DP(8);
+        else return 0;
+        p->x = x;
+        p->w = barw;
+        p->top = tr.top + inset;
+        p->bottom = tr.bottom - inset;
+        return 1;
+    }
+
+    {
+        WrRun runs[64];
+        int nr = wr_scan_runs(&eff, runs, 64);
+        RECT br;
+        int bar_vis, k, best = -1, bestd = 0x7fffffff, need;
+
+        memset(&br, 0, sizeof(br));
+        bar_vis = g_bar && IsWindowVisible(g_bar) && GetWindowRect(g_bar, &br) &&
+                  br.bottom > eff.top && br.top < eff.bottom && br.right > eff.left && br.left < eff.right;
+        if (bar_vis && br.top >= tr.top - DP(2) && br.bottom <= tr.bottom + DP(2)) {
+            int lm = -1, rm = -1, bw = br.right - br.left;
+            int bx = br.left, bxe = br.right;
+            for (k = 0; k < nr; k++) {
+                if (runs[k].x1 == bx) lm = runs[k].x1 - runs[k].x0;
+                if (runs[k].x0 == bxe) rm = runs[k].x1 - runs[k].x0;
+            }
+            if (bx <= eff.left + 1) lm = pad;
+            if (bxe >= eff.right - 1) rm = pad;
+            /* 两侧都还留白：已稳稳落在空白里，位置不动 */
+            if (bw >= minw && lm >= pad && rm >= pad) {
+                p->x = bx;
+                p->w = bw;
+                p->top = tr.top + inset;
+                p->bottom = tr.bottom - inset;
+                return 1;
+            }
+        }
+        need = minw + 2 * pad;
+        for (k = 0; k < nr; k++) {
+            int len = runs[k].x1 - runs[k].x0;
+            int d = 0;
+            if (len < need) continue;
+            if (bar_vis) {
+                int bc = (br.left + br.right) / 2, rc = (runs[k].x0 + runs[k].x1) / 2;
+                d = bc > rc ? bc - rc : rc - bc;
+            }
+            if (best < 0 || d < bestd) { best = k; bestd = d; }
+        }
+        if (best >= 0) {
+            int len = runs[best].x1 - runs[best].x0;
+            int w = barw;
+            if (w > len - 2 * pad) w = len - 2 * pad;
+            p->x = runs[best].x0 + (len - w) / 2;
+            p->w = w;
+            p->top = tr.top + inset;
+            p->bottom = tr.bottom - inset;
+            return 1;
+        }
+        /* 条带里放不下：退到条带相邻位置（底条上面 / 顶条下面），不压条带内容 */
+        {
+            int x = eff.left + DP(8);
+            if (bar_vis) {
+                x = br.left;
+                if (x + barw > eff.right - DP(4)) x = eff.right - DP(4) - barw;
+                if (x < eff.left + DP(4)) x = eff.left + DP(4);
+            }
+            if (tr.top - mon_r.top >= barh + DP(4)) { p->top = tr.top - barh; p->bottom = tr.top; }
+            else if (mon_r.bottom - tr.bottom >= barh + DP(4)) { p->top = tr.bottom; p->bottom = tr.bottom + barh; }
+            else return 0;
+            p->x = x;
+            p->w = barw;
+            p->outside = 1;
+            return 1;
+        }
+    }
 }
 
 /* 计算覆盖层落位：
@@ -3536,18 +4008,27 @@ static void overlay_update(void) {
     BarPlace p;
     RECT want;
     int want_show = 0;
+    memset(&p, 0, sizeof(p));
     if (tb && bar_place_calc(tb, &p)) {
         want.left = p.x;
         want.right = p.x + p.w;
         want.top = p.top;
         want.bottom = p.bottom;
         RECT tr, inter;
-        if (GetWindowRect(tb, &tr) && IntersectRect(&inter, &tr, &want)) {
+        if (GetWindowRect(tb, &tr)) {
             HMONITOR mon = MonitorFromRect(&tr, MONITOR_DEFAULTTONEAREST);
             MONITORINFO mi;
             mi.cbSize = sizeof(mi);
-            int vis = IsWindowVisible(tb) && GetMonitorInfoW(mon, &mi) &&
-                      (inter.bottom - inter.top) >= DP(12);
+            int vis = IsWindowVisible(tb) && GetMonitorInfoW(mon, &mi);
+            if (vis) {
+                if (p.outside) {
+                    /* 退到条带相邻位置：条带本体在屏上就显示 */
+                    RECT vr;
+                    vis = IntersectRect(&vr, &tr, &mi.rcMonitor) && (vr.bottom - vr.top) >= DP(12);
+                } else {
+                    vis = IntersectRect(&inter, &tr, &want) && (inter.bottom - inter.top) >= DP(12);
+                }
+            }
             want_show = vis && !(foreground_is_fullscreen() && taskbar_covered(tb));
         }
     }
@@ -3638,15 +4119,21 @@ static void bar_attach(void) {
     g_taskbar = NULL;
     g_overlay_applied = 0;
     g_ov_cand_valid = 0;
+    HWND prev_host = g_attach_host;
     HWND tb = bar_host_for_monitor(g_target_mon);
     g_attach_host = tb;
     if (tb) {
+        if (winrust_is_host(tb) && prev_host != tb) {
+            /* 刚换到 WinRust 条带：先藏掉底栏，下面的空白区探测才能看见条带原样（不然自己会被当成占用） */
+            ShowWindow(g_bar, SW_HIDE);
+        }
         if (!winrust_is_host(tb) && !taskbar_is_xaml(tb) && taskbar_try_embed(g_bar, tb)) {
             bar_round_region();
             theme_refresh(); /* 就位后采样任务栏实际底色 */
             return;
         }
         BarPlace p;
+        memset(&p, 0, sizeof(p));
         if (bar_place_calc(tb, &p)) {
             RECT want;
             want.left = p.x;
@@ -5251,6 +5738,11 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         tray_add();
         return 0;
     }
+    if (g_msg_wr_style && msg == g_msg_wr_style) {
+        /* WinRust 换了样式/配色：重读它的调色文件并重画 */
+        theme_refresh();
+        return 0;
+    }
     switch (msg) {
     case WM_TRAY:
         if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == NIN_BALLOONUSERCLICK) toggle_panel();
@@ -5607,7 +6099,7 @@ void tray_add(void) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.27");
+    wcscpy(g_nid.szTip, L"Excel \u8ba1\u7b97\u5668 v5.28");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -5921,6 +6413,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     brushes_update();
     refresh_target_monitor();
     g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+    g_msg_wr_style = RegisterWindowMessageW(L"WinRustStyleChanged");
 
     WNDCLASSEXW wc = { 0 };
     wc.cbSize = sizeof(wc);
