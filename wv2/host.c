@@ -2145,7 +2145,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.32"
+#define APP_VERSION L"5.33"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -5416,7 +5416,9 @@ static int date_parse_at(const wchar_t *s, long long today, long long *out, int 
     i++;
     int m = 0, md = 0;
     while (md < 2 && iswdigit((wint_t)s[i])) { m = m * 10 + (s[i] - L'0'); i++; md++; }
-    if (md == 0 || s[i] != sep) return -1;
+    /* v5.33：缺第二个分隔符就不是日期写法（1555.5/60、1234/5、2026-1、2026.12 都是普通算式；
+     * 以前这里返回 -1，会被当「日期写法有误」拦在求值之前）。只有两个同种分隔符齐全才算日期候选。 */
+    if (md == 0 || s[i] != sep) return 0;
     i++;
     int d = 0, dd = 0;
     while (dd < 2 && iswdigit((wint_t)s[i])) { d = d * 10 + (s[i] - L'0'); i++; dd++; }
