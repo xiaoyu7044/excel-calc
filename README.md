@@ -3,7 +3,8 @@
 Windows 任务栏上的算式条 + 随手可开的表格面板。  
 A Windows desktop calculator that lives in the taskbar, with an embedded spreadsheet panel.
 
-- 下载 / Download: [ExcelCalc-v5.26.zip](https://github.com/xiaoyu7044/excel-calc/releases/latest)
+- 下载 / Download: [最新版 ExcelCalc v6.3](https://github.com/xiaoyu7044/excel-calc/releases/latest)
+- 更新记录 / Changelog: [CHANGELOG.md](CHANGELOG.md)
 - 许可证 / License: [MIT](LICENSE)
 
 ## 功能特性
@@ -15,9 +16,14 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 - 输入算式回车即算（按 `=` 也直接出结果），结果自动复制到剪贴板
 - 边输入边预览结果（停顿 0.15 秒即出），出错按回车显示具体原因（如「括号未闭合」「除以 0」「未知函数 xxx」）
 - 支持 `+ - * / % ^ ( )`、`sqrt sin cos tan sind cosd tand asin acos atan abs ln log log10 exp floor ceil round mod pow min max`、`pi`、`e`；`sin/cos/tan` 用弧度，`sind/cosd/tand` 用角度（`sind(30)` = 0.5）；`asin/acos/atan` 返回弧度，`asind/acosd/atand` 返回角度。多参数函数如 `min(3,1,2)`、`round(x,2)`、`log(8,2)`，另有阶乘 `5!`、组合 `C(n,k)`、排列 `P(n,k)` 和上次结果 `ans`（如 `ans*2`）
+- **单位感知算式**：`3.5m + 250mm`、`10kN * 2m` → 20 kJ、`50mm^2 * 235MPa` → 11.75 kN、`sqrt(400mm^2)`、`hypot(3m,4m)`；量纲（L/M/T）自动推导并配 SI 前缀（`100kN/50mm^2` → 2 GPa），量纲不符明确报错（长度 + 力），无量纲数按同单位补齐（`10kN * 2`）
+- **变量与自定义函数**：`a=3m`、`b=a*1.1`、`2a+1`；`def hole(a,b)=sqrt(a^2+b^2)`、`hole(3m,4m)` → 5 m；`del a`、`undef hole`、`M+ / M- / MR / MC / MS`；变量、函数、内存都持久化（注册表），重启还在
+- **求解 / 插值 / 工程常数**：`solve(0.5*x*235=11.75, x)` 求解一元方程；`interp(5.5, 5,10, 6,13)` → 11.5 查表插值；内置常数 `g0`、`rho_steel`、`e_steel`、`gan_steel`、`e_conc`、`rho_conc`、`rho_water`、`rho_sea`、`patm`、`c0`、`rg`、`na`、`kb`、`hpl`
+- **进制与位运算**：字面量 `0x1F`、`0b1010`、`0o17`；运算符 `& | << >> ~`、`xor(a,b)`；`hex(255)` → 0xFF、`bin(10)` → 0b1010、`oct(8)` → 0o10
+- **输入辅助**：拼写纠错（`sqrtt(4)` → 提示「是不是 sqrt？」）；粘贴多行时取第一条可算的行，自动去掉 `=` 前缀、全角空格和尾部分号
 - 百分比按计算器语义：`200*15%` = 30、`200+10%` = 220、`200-10%` = 180、`10%` = 0.1；取模用 `mod(a,b)`
 - 连算：出结果后直接输入 `+5` / `*2` / `/3` 会接着上次结果算；输入框为空按回车把上次结果填回
-- 计算历史：输入框 ↑/↓ 翻看上次算过的算式，或右键菜单「历史记录」点选填回（默认保存最近 50 条，工具面板「历史」里可调 20~200，支持搜索与 ⭐ 收藏置顶，重启保留）
+- 计算历史：输入框 ↑/↓ 翻看上次算过的算式，或右键菜单「历史记录」点选填回（默认保存最近 200 条，工具面板「历史」里可调 20~200，支持搜索与 ⭐ 收藏置顶，重启保留）
 - 工具面板（顶部「工具」按钮）：草稿纸（多行算式、`r1` 引用第 1 行结果，可导出 `.md / .csv`，勾选条目用于卡片图）、批量计算（多行数据 + 算式模板）、卡片图（勾选/最近 8 条结果画图并复制）、常数库、变量（查看/删除/添加变量与自定义函数，导出导入 `.txt`）、历史（搜索/收藏/保留条数）
 - 输入联想：输入函数/单位/算式到第 2 个字母时弹出候选（函数带参数签名和中文说明、单位带分类、历史算式），↑↓ 选择、Tab 或鼠标点击接受、Esc 收起；接受函数自动补 `()` 并把光标放进括号
 - 换算目标联想：写到 `to` 后面（`0.10446 MPa to `）直接列出同类可换算单位，右侧显示换算结果预览；`->`、`→` 同样触发，继续打字按前缀筛
@@ -26,6 +32,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 - 内联单位换算：`10 m to mm`、`5 in to mm`、`100 °C to °F`、`1 kip to kN`（也认 `->` 和 `→`），复用 `unitconv.json` 单位词典
 - 兼容中文输入法打出的全角符号：`× ÷ ％ ＾` 与全角括号/数字/小数点自动按半角算式计算
 - 开机启动（托盘右键菜单）、托盘图标左键开合面板
+- **命令行接口**：`ExcelCalc.exe -e "10kN*2m"`（可多次）、`--json`、`--stdin` 逐行读、`-v`、`-h`；`--stdin` 里也能存变量/定义函数，例如 `a=3m`、`def stress(P,A)=P/A`，后续行直接用 `2a+1`、`stress(100kN,50mm^2)`。`-e "50mm^2*235MPa" --json` → `{"ok":true,"value":11.75,"unit":"kN",...}`
 
 ### 表格面板（WebView2 + Luckysheet）
 
@@ -56,7 +63,7 @@ A Windows desktop calculator that lives in the taskbar, with an embedded spreads
 
 ## 安装使用
 
-1. 解压发布包 `ExcelCalc-v5.26.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
+1. 解压发布包 `ExcelCalc-v6.3.zip`（含 `ExcelCalc.exe`、`UnitConvEditor.exe`、`unitconv.json`、`unitconv-editor.html`、`单位词典规范.md`、`WebView2Loader.dll`、`app/`）
 2. 保持 `ExcelCalc.exe`、`WebView2Loader.dll`、`app/` 在同一目录
 3. 双击 `ExcelCalc.exe` 运行，底栏会出现在任务栏上
 
@@ -115,7 +122,7 @@ pack_dist.py          发布包打包脚本
 
 ExcelCalc is a lightweight Windows utility consisting of:
 
-- A native Win32 formula bar docked to the taskbar (Win11: left of Start button, Win10: left of the notification area, AppBar fallback). Type an expression, press Enter, result is copied. Follows system light/dark theme and accent color. Drag the bar (outside the input box) to move it to another monitor.
+- A native Win32 formula bar docked to the taskbar (Win11: left of Start button, Win10: left of the notification area, AppBar fallback). Type an expression, press Enter, result is copied. Follows system light/dark theme and accent color. The parser is unit-aware (`10kN * 2m` → 20 kJ, `50mm^2 * 235MPa` → 11.75 kN), supports variables and user functions (`a=3m`, `def hole(a,b)=sqrt(a^2+b^2)`), `solve(...)`, `interp(...)`, bitwise/hex literals, and a CLI (`-e`, `--json`, `--stdin`). Drag the bar (outside the input box) to move it to another monitor.
 - A spreadsheet panel rendered by WebView2 + Luckysheet. Synced with the bar input, supports New / Open Excel (`.xlsx/.xlsm/.xls/.csv`, multi-sheet, formulas, merges, column widths, row heights), multi-sheet management (bottom sheet bar: add, rename, copy, delete) and Save Excel (whole workbook, reuses the original file name and last folder). In-page confirmation dialogs guard New/Open when the sheet has content.
 - Full-width punctuation typed with a Chinese IME is normalized to half-width in formula contexts; IME composition input in cells is supported.
 - Auto-update (optional): if the build injects an update feed via `-DAPP_UPDATE_URL=L"https://..."` or the private file `wv2/update_url.local`, the app checks it in the background on startup (at most once per day; manual checks are not throttled; tray balloon, plus "Check for updates" in the tray/bar menu), verifies the download with SHA-256, asks before installing, backs up the previous version to `backup-prev/` (auto-rollback on failure), and preserves `unitconv.json` and spreadsheet data. The open-source tree ships no update server address and online updates stay off by default.
