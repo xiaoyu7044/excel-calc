@@ -86,9 +86,12 @@ static int g_wr_diag_on;
 #define IDM_SUM_ADD 3140
 #define IDM_SUM_COPY 3141
 #define IDM_SUM_CLEAR 3142
-#define IDM_HIST 3300        /* 计算历史：3300 + 序号（最多 50 个） */
+#define IDM_HIST 3300        /* 计算历史：3300 + 序号（最多 HIST_MENU_MAX 个） */
 #define IDM_HIST_CLEAR 3399
-#define HIST_MAX 50
+#define HIST_MAX 200         /* v6.3：历史容量（保留条数在 20~200 间可调） */
+#define HIST_MENU_MAX 30     /* 右键菜单最多列出的条数，更多在工具面板里搜 */
+#define HIST_CAP_DEF 50
+#define HIST_STAR_MAX 200
 
 #define WM_TRAY (WM_APP + 1)
 #define WM_APPBAR (WM_APP + 2)
@@ -164,6 +167,9 @@ static wchar_t g_last_result[96] = L"";
 static wchar_t g_result_text[96] = L""; /* 自绘的结果文字（含「= 错误」） */
 static wchar_t g_result_echo[240] = L""; /* 算式回显：算式 = 结果（放得下才显示） */
 static wchar_t g_hist[HIST_MAX][160];   /* 计算历史：最新在前 */
+static wchar_t g_hist_star[HIST_STAR_MAX][160]; /* v6.3：收藏（⭐）的历史条目 */
+static int g_hist_star_n = 0;
+static int g_hist_cap = HIST_CAP_DEF;   /* v6.3：保留条数上限（HistCap） */
 static int g_hist_n = 0;
 static int g_hist_idx = -1;             /* ↑/↓ 翻历史时的位置，-1 = 当前输入 */
 static wchar_t g_hist_draft[160] = L"";
@@ -2747,21 +2753,28 @@ static void do_save_pending(void) {
         return;
     }
 
-    int is_csv = g_pend_kind == 1;
+    int kind = g_pend_kind;   /* v6.3：0 xlsx / 1 csv / 2 md / 3 txt */
+    const wchar_t *defname = kind == 1 ? L"计算表.csv" : kind == 2 ? L"草稿纸.md" : kind == 3 ? L"变量与函数.txt" : L"计算表.xlsx";
+    const wchar_t *filter = kind == 1 ? L"CSV 文本 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0"
+                          : kind == 2 ? L"Markdown (*.md)\0*.md\0所有文件 (*.*)\0*.*\0"
+                          : kind == 3 ? L"文本文件 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0"
+                          : L"Excel 工作簿 (*.xlsx)\0*.xlsx\0所有文件 (*.*)\0*.*\0";
+    const wchar_t *defext = kind == 1 ? L"csv" : kind == 2 ? L"md" : kind == 3 ? L"txt" : L"xlsx";
+    const wchar_t *dtitle = kind == 1 ? L"导出 CSV 文件" : kind == 2 ? L"导出 Markdown 文件" : kind == 3 ? L"导出文本文件" : L"保存为 Excel 文件";
+    const wchar_t *ktag = kind == 1 ? L"csv" : kind == 2 ? L"md" : kind == 3 ? L"txt" : L"xlsx";
     wchar_t file[MAX_PATH * 2];
-    wcsncpy(file, g_pend_name[0] ? g_pend_name : (is_csv ? L"计算表.csv" : L"计算表.xlsx"), MAX_PATH * 2 - 1);
+    wcsncpy(file, g_pend_name[0] ? g_pend_name : defname, MAX_PATH * 2 - 1);
     file[MAX_PATH * 2 - 1] = 0;
 
     OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_panel ? g_panel : NULL;
-    ofn.lpstrFilter = is_csv ? L"CSV 文本 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0"
-                             : L"Excel 工作簿 (*.xlsx)\0*.xlsx\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFilter = filter;
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH * 2;
-    ofn.lpstrDefExt = is_csv ? L"csv" : L"xlsx";
-    ofn.lpstrTitle = is_csv ? L"导出 CSV 文件" : L"保存为 Excel 文件";
+    ofn.lpstrDefExt = defext;
+    ofn.lpstrTitle = dtitle;
     ofn.lpstrInitialDir = g_last_dir[0] ? g_last_dir : NULL;
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     if (!GetSaveFileNameW(&ofn)) {
@@ -2804,7 +2817,7 @@ static void do_save_pending(void) {
         save_err_text(err, errbuf, 200);
         swprintf(msg, 900, L"保存失败：%ls（%ls）", errbuf, file);
     }
-    if (ok) diag_log(L"保存成功(%ls)：%ls", is_csv ? L"csv" : L"xlsx", file);
+    if (ok) diag_log(L"保存成功(%ls)：%ls", ktag, file);
     else diag_log(L"保存失败(err=%lu)：%ls", (unsigned long)err, file);
     save_feedback(ok, msg);
 }
@@ -3019,7 +3032,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"6.2"
+#define APP_VERSION L"6.3"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -3879,7 +3892,9 @@ static DWORD WINAPI upd_check_thread(LPVOID arg) {
             }
         }
     }
-    if (ver_cmp(tmp.ver, APP_VERSION) <= 0) {
+    /* v6.3：服务器版本与本机相同才算「已是最新」；低于本机说明后台用「切换此版」回退了，
+       照样当可用更新交给页面（页面按版本号显示「回退 / 切换」文案） */
+    if (ver_cmp(tmp.ver, APP_VERSION) == 0) {
         if (g_app) PostMessageW(g_app, WM_APP_UPD, manual ? 21 : 20, 0);
         return 0;
     }
@@ -4227,6 +4242,32 @@ out:
 /* v6.0：页面求值桥 —— 草稿纸 / 批量计算 / 卡片图 都走这里，复用底栏同一套解析器 */
 static int cli_one(const wchar_t *expr, int json, wchar_t *ol, int oc);
 
+/* v6.3：前向声明（这些函数定义在后面） */
+static int bar_command(const wchar_t *in, wchar_t *out, int ocap);
+static void vars_push_page(void);
+static void hist_push_page(void);
+static void hist_star_toggle(const wchar_t *e);
+static void hist_remove(const wchar_t *e);
+static void hist_set_cap(int n);
+/* v6.3：保存请求通用入口（kind：0 xlsx / 1 csv / 2 md / 3 txt） */
+static void pend_save(const wchar_t *msg, int kind) {
+    const wchar_t *sep = wcschr(msg, L'|');
+    if (!sep) return;
+    size_t nl = (size_t)(sep - msg);
+    if (nl >= 128) nl = 127;
+    wcsncpy(g_pend_name, msg, nl);
+    g_pend_name[nl] = 0;
+    const wchar_t *data = sep + 1;
+    size_t dl = wcslen(data);
+    wchar_t *copy = (wchar_t *)malloc((dl + 1) * sizeof(wchar_t));
+    if (!copy) return;
+    memcpy(copy, data, (dl + 1) * sizeof(wchar_t));
+    free(g_pend_b64);
+    g_pend_b64 = copy;
+    g_pend_kind = kind;
+    if (g_app) PostMessageW(g_app, WM_APP_SAVE, 0, 0);
+}
+
 static void handle_web_message(const wchar_t *msg) {
     if (!msg) return;
     if (wcsncmp(msg, L"calc|", 5) == 0) {
@@ -4326,25 +4367,9 @@ static void handle_web_message(const wchar_t *msg) {
         if (idx >= 0 && idx < g_recent_n) do_open_path(g_recent[idx], 1);
         return;
     }
-    if (wcsncmp(msg, L"save-csv|", 9) == 0) {
-        const wchar_t *p = msg + 9;
-        const wchar_t *sep = wcschr(p, L'|');
-        if (!sep) return;
-        size_t nl = (size_t)(sep - p);
-        if (nl >= 128) nl = 127;
-        wcsncpy(g_pend_name, p, nl);
-        g_pend_name[nl] = 0;
-        const wchar_t *data = sep + 1;
-        size_t dl = wcslen(data);
-        wchar_t *copy = (wchar_t *)malloc((dl + 1) * sizeof(wchar_t));
-        if (!copy) return;
-        memcpy(copy, data, (dl + 1) * sizeof(wchar_t));
-        free(g_pend_b64);
-        g_pend_b64 = copy;
-        g_pend_kind = 1;
-        if (g_app) PostMessageW(g_app, WM_APP_SAVE, 0, 0);
-        return;
-    }
+    if (wcsncmp(msg, L"save-csv|", 9) == 0) { pend_save(msg + 9, 1); return; }
+    if (wcsncmp(msg, L"save-md|", 8) == 0) { pend_save(msg + 8, 2); return; }
+    if (wcsncmp(msg, L"save-txt|", 9) == 0) { pend_save(msg + 9, 3); return; }
     if (wcsncmp(msg, L"set-pin|", 8) == 0) {
         int on = msg[8] == L'1';
         if (on != g_pinned) {
@@ -4392,25 +4417,51 @@ static void handle_web_message(const wchar_t *msg) {
         g_upd_show_on = 0;
         return;
     }
-    if (wcsncmp(msg, L"save-xlsx|", 10) == 0) {
-        const wchar_t *p = msg + 10;
-        const wchar_t *sep = wcschr(p, L'|');
-        if (!sep) return;
-        size_t nl = (size_t)(sep - p);
-        if (nl >= 128) nl = 127;
-        wcsncpy(g_pend_name, p, nl);
-        g_pend_name[nl] = 0;
-        const wchar_t *data = sep + 1;
-        size_t dl = wcslen(data);
-        wchar_t *copy = (wchar_t *)malloc((dl + 1) * sizeof(wchar_t));
-        if (!copy) return;
-        memcpy(copy, data, (dl + 1) * sizeof(wchar_t));
-        free(g_pend_b64);
-        g_pend_b64 = copy;
-        g_pend_kind = 0;
-        if (g_app) PostMessageW(g_app, WM_APP_SAVE, 0, 0);
+    if (wcsncmp(msg, L"save-xlsx|", 10) == 0) { pend_save(msg + 10, 0); return; }
+    /* v6.3：变量 / 函数管理器（改、删、记忆指令都走底栏同一套命令解析） */
+    if (!wcscmp(msg, L"vars-get")) { vars_push_page(); return; }
+    if (wcsncmp(msg, L"varcmd|", 7) == 0) {
+        wchar_t out[300] = L"";
+        bar_command(msg + 7, out, 300);
+        vars_push_page();
+        wchar_t wm[400];
+        swprintf(wm, 400, L"varsmsg|%ls", out);
+        if (g_webview) g_webview->lpVtbl->PostWebMessageAsString(g_webview, wm);
         return;
     }
+    if (wcsncmp(msg, L"varimport|", 10) == 0) {
+        /* 多行导入：一行一条（a=3m / def f(x)=x*2），逐行走底栏命令解析 */
+        wchar_t buf[4096];
+        wcsncpy(buf, msg + 10, 4095);
+        buf[4095] = 0;
+        wchar_t out[300] = L"";
+        int cnt = 0;
+        wchar_t *p = buf;
+        while (*p) {
+            wchar_t *e = wcschr(p, L'\n');
+            if (e) *e = 0;
+            size_t l = wcslen(p);
+            while (l && (p[l - 1] == L'\r' || p[l - 1] == L' ' || p[l - 1] == L'\t')) p[--l] = 0;
+            if (*p) { bar_command(p, out, 300); cnt++; }
+            if (!e) break;
+            p = e + 1;
+        }
+        vars_push_page();
+        wchar_t wm[400];
+        swprintf(wm, 400, L"varsmsg|已导入 %d 行", cnt);
+        if (g_webview) g_webview->lpVtbl->PostWebMessageAsString(g_webview, wm);
+        return;
+    }
+    /* v6.3：历史面板（搜索 / 收藏置顶 / 条数上限） */
+    if (!wcscmp(msg, L"hist-get")) { hist_push_page(); return; }
+    if (wcsncmp(msg, L"hist-star|", 10) == 0) { hist_star_toggle(msg + 10); hist_push_page(); return; }
+    if (wcsncmp(msg, L"hist-del|", 9) == 0) { hist_remove(msg + 9); hist_push_page(); return; }
+    if (wcsncmp(msg, L"hist-use|", 9) == 0) {
+        if (g_edit) SetWindowTextW(g_edit, msg + 9);
+        g_hist_idx = -1;
+        return;
+    }
+    if (wcsncmp(msg, L"hist-limit|", 11) == 0) { hist_set_cap(_wtoi(msg + 11)); hist_push_page(); return; }
 }
 
 static int ensure_webview(void) {
@@ -4659,6 +4710,39 @@ static void mem_load(void) {
     if (eval_q(t, &q, e, 64, NULL, NULL)) { g_mem = q; g_mem_ok = 1; }
 }
 
+/* v6.3：把变量 / 自定义函数 / 记忆推给页面「变量」页签（行用 \t 分隔，避免和 | 位运算冲突） */
+static void vars_push_page(void) {
+    static wchar_t out[6144];
+    int k = 0;
+    out[0] = 0;
+    {
+        wchar_t plain[96], grp[128], un[48];
+        if (g_mem_ok) {
+            q_display(&g_mem, plain, 96, grp, 128, un, 48);
+            k += swprintf(out + k, (size_t)(6144 - k), L"m\t%ls%ls%ls\n", grp, un[0] ? L" " : L"", un);
+        } else {
+            k += swprintf(out + k, (size_t)(6144 - k), L"m\t\n");
+        }
+    }
+    for (int i = 0; i < g_vars_n && k < 5600; i++) {
+        wchar_t plain[96], grp[128], un[48];
+        q_display(&g_vars[i].q, plain, 96, grp, 128, un, 48);
+        k += swprintf(out + k, (size_t)(6144 - k), L"v\t%ls\t%ls\t%ls%ls%ls\n",
+                      g_vars[i].name, g_vars[i].def, grp, un[0] ? L" " : L"", un);
+    }
+    for (int i = 0; i < g_defs_n && k < 5600; i++) {
+        wchar_t ps[64];
+        int o = 0;
+        ps[0] = 0;
+        for (int j = 0; j < g_defs[i].np && o < 56; j++)
+            o += swprintf(ps + o, (size_t)(64 - o), L"%ls%ls", j ? L"," : L"", g_defs[i].par[j]);
+        k += swprintf(out + k, (size_t)(6144 - k), L"f\t%ls\t%ls\t%ls\n", g_defs[i].name, ps, g_defs[i].body);
+    }
+    wchar_t wm[6300];
+    swprintf(wm, 6300, L"vars|%ls", out);
+    if (g_webview) g_webview->lpVtbl->PostWebMessageAsString(g_webview, wm);
+}
+
 /* ==================== 多屏：目标屏 / DPI / 配置 ==================== */
 typedef HRESULT (WINAPI *GetDpiForMonitorFn)(HMONITOR, int, UINT *, UINT *);
 
@@ -4810,7 +4894,7 @@ static void fmt_fixed(double v, wchar_t *out, int cap, int dec, int group) {
 }
 
 static void hist_save(void) {
-    wchar_t buf[HIST_MAX * 162 + 8];
+    static wchar_t buf[HIST_MAX * 162 + 8];
     int o = 0;
     buf[0] = 0;
     for (int i = 0; i < g_hist_n; i++) {
@@ -4824,13 +4908,18 @@ static void hist_save(void) {
     reg_set_sz(L"Hist", buf);
 }
 
+static int hist_cap_clamp(int n);
+static void hist_cap_load(void);
+static void hist_star_load(void);
 static void hist_load(void) {
-    wchar_t buf[HIST_MAX * 162 + 8];
+    static wchar_t buf[HIST_MAX * 162 + 8];
     g_hist_n = 0;
     g_hist_idx = -1;
+    hist_cap_load();
+    hist_star_load();
     if (!reg_get_sz(L"Hist", buf, HIST_MAX * 162 + 8)) return;
     wchar_t *p = buf;
-    while (*p && g_hist_n < HIST_MAX) {
+    while (*p && g_hist_n < g_hist_cap) {
         wchar_t *e = wcschr(p, L'\n');
         if (e) *e = 0;
         if (*p) {
@@ -4846,13 +4935,115 @@ static void hist_load(void) {
 static void hist_push(const wchar_t *expr) {
     if (!expr || !expr[0]) return;
     if (g_hist_n > 0 && !wcscmp(g_hist[0], expr)) { g_hist_idx = -1; return; }
-    int n = g_hist_n < HIST_MAX ? g_hist_n : HIST_MAX - 1;
+    int n = g_hist_n < g_hist_cap ? g_hist_n : g_hist_cap - 1;
     for (int i = n; i > 0; i--) memcpy(g_hist[i], g_hist[i - 1], sizeof(g_hist[0]));
     wcsncpy(g_hist[0], expr, 159);
     g_hist[0][159] = 0;
-    if (g_hist_n < HIST_MAX) g_hist_n++;
+    if (g_hist_n < g_hist_cap) g_hist_n++;
     g_hist_idx = -1;
     hist_save();
+}
+
+/* ---- v6.3：保留条数 / 收藏 / 删除 / 推送到页面 ---- */
+static int hist_cap_clamp(int n) {
+    if (n < 20) n = 20;
+    if (n > HIST_MAX) n = HIST_MAX;
+    return n;
+}
+static void hist_cap_load(void) {
+    DWORD v = 0;
+    g_hist_cap = HIST_CAP_DEF;
+    if (reg_read_dword(CFG_KEY, L"HistCap", &v) && v) g_hist_cap = hist_cap_clamp((int)v);
+}
+static void hist_set_cap(int n) {
+    n = hist_cap_clamp(n);
+    g_hist_cap = n;
+    if (g_hist_n > n) g_hist_n = n;
+    cfg_save_dword(L"HistCap", (DWORD)n);
+    hist_save();
+}
+static int hist_star_has(const wchar_t *e) {
+    for (int i = 0; i < g_hist_star_n; i++) if (!wcscmp(g_hist_star[i], e)) return 1;
+    return 0;
+}
+static void hist_star_save(void) {
+    static wchar_t buf[HIST_STAR_MAX * 162 + 8];
+    int o = 0;
+    buf[0] = 0;
+    for (int i = 0; i < g_hist_star_n; i++) {
+        size_t l = wcslen(g_hist_star[i]);
+        if (i && o + 1 < HIST_STAR_MAX * 162 + 4) buf[o++] = L'\n';
+        if (o + (int)l >= HIST_STAR_MAX * 162 + 4) break;
+        memcpy(buf + o, g_hist_star[i], l * sizeof(wchar_t));
+        o += (int)l;
+        buf[o] = 0;
+    }
+    reg_set_sz(L"HistStar", buf);
+}
+static void hist_star_load(void) {
+    static wchar_t buf[HIST_STAR_MAX * 162 + 8];
+    g_hist_star_n = 0;
+    if (!reg_get_sz(L"HistStar", buf, HIST_STAR_MAX * 162 + 8)) return;
+    wchar_t *p = buf;
+    while (*p && g_hist_star_n < HIST_STAR_MAX) {
+        wchar_t *e = wcschr(p, L'\n');
+        if (e) *e = 0;
+        if (*p) {
+            wcsncpy(g_hist_star[g_hist_star_n], p, 159);
+            g_hist_star[g_hist_star_n][159] = 0;
+            g_hist_star_n++;
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+}
+static void hist_star_toggle(const wchar_t *e) {
+    if (!e || !e[0]) return;
+    for (int i = 0; i < g_hist_star_n; i++) {
+        if (!wcscmp(g_hist_star[i], e)) {
+            for (int j = i; j + 1 < g_hist_star_n; j++) memcpy(g_hist_star[j], g_hist_star[j + 1], sizeof(g_hist_star[0]));
+            g_hist_star_n--;
+            hist_star_save();
+            return;
+        }
+    }
+    if (g_hist_star_n < HIST_STAR_MAX) {
+        wcsncpy(g_hist_star[g_hist_star_n], e, 159);
+        g_hist_star[g_hist_star_n][159] = 0;
+        g_hist_star_n++;
+        hist_star_save();
+    }
+}
+static void hist_remove(const wchar_t *e) {
+    if (!e || !e[0]) return;
+    for (int i = 0; i < g_hist_n; i++) {
+        if (!wcscmp(g_hist[i], e)) {
+            for (int j = i; j + 1 < g_hist_n; j++) memcpy(g_hist[j], g_hist[j + 1], sizeof(g_hist[0]));
+            g_hist_n--;
+            hist_save();
+            break;
+        }
+    }
+    for (int i = 0; i < g_hist_star_n; i++) {
+        if (!wcscmp(g_hist_star[i], e)) {
+            for (int j = i; j + 1 < g_hist_star_n; j++) memcpy(g_hist_star[j], g_hist_star[j + 1], sizeof(g_hist_star[0]));
+            g_hist_star_n--;
+            hist_star_save();
+            break;
+        }
+    }
+}
+static void hist_push_page(void) {
+    static wchar_t out[HIST_MAX * 168 + 64];
+    int k = 0;
+    k += swprintf(out + k, (size_t)(HIST_MAX * 168 + 64 - k), L"cap\t%d\n", g_hist_cap);
+    for (int i = 0; i < g_hist_n && k < HIST_MAX * 168 - 200; i++)
+        k += swprintf(out + k, (size_t)(HIST_MAX * 168 + 64 - k), L"%d\t%ls\n", hist_star_has(g_hist[i]), g_hist[i]);
+    wchar_t *wm = (wchar_t *)malloc((size_t)(k + 8) * sizeof(wchar_t));
+    if (!wm) return;
+    swprintf(wm, (size_t)(k + 8), L"hist|%ls", out);
+    if (g_webview) g_webview->lpVtbl->PostWebMessageAsString(g_webview, wm);
+    free(wm);
 }
 
 /* 显示行数（1/2，默认 2）、字号（0=自动，其余为逻辑 px）、位置是否用户指定 */
@@ -8380,7 +8571,10 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ni.uFlags = NIF_INFO;
                 ni.dwInfoFlags = NIIF_INFO;
                 wcscpy(ni.szInfoTitle, L"Excel \u8ba1\u7b97\u5668\u6709\u66f4\u65b0");
-                swprintf(ni.szInfo, 256, L"\u53d1\u73b0\u65b0\u7248\u672c v%ls\uff0c\u70b9\u51fb\u6258\u76d8\u56fe\u6807\u67e5\u770b", g_upd.ver);
+                if (ver_cmp(g_upd.ver, APP_VERSION) < 0)
+                    swprintf(ni.szInfo, 256, L"服务器已将版本切换为 v%ls，点击托盘图标查看", g_upd.ver);
+                else
+                    swprintf(ni.szInfo, 256, L"\u53d1\u73b0\u65b0\u7248\u672c v%ls\uff0c\u70b9\u51fb\u6258\u76d8\u56fe\u6807\u67e5\u770b", g_upd.ver);
                 ni.uVersion = NOTIFYICON_VERSION_4;
                 Shell_NotifyIconW(NIM_MODIFY, &ni);
                 if (g_panel_visible) upd_push_stored();
@@ -8799,7 +8993,7 @@ static void show_menu(void) {
         if (g_hist_n == 0) {
             AppendMenuW(hm, MF_STRING | MF_GRAYED, 0, L"\uff08\u6682\u65e0\uff09");
         } else {
-            for (int i = 0; i < g_hist_n; i++) {
+            for (int i = 0; i < g_hist_n && i < HIST_MENU_MAX; i++) {
                 wchar_t lab[280];
                 wchar_t ex[48];
                 wcsncpy(ex, g_hist[i], 40);
@@ -8822,6 +9016,8 @@ static void show_menu(void) {
                 }
                 AppendMenuW(hm, MF_STRING, IDM_HIST + i, lab);
             }
+            if (g_hist_n > HIST_MENU_MAX)
+                AppendMenuW(hm, MF_STRING | MF_GRAYED, 0, L"（更多历史请在工具面板「历史」里搜索）");
         }
         if (g_hist_n > 0) {
             AppendMenuW(hm, MF_SEPARATOR, 0, NULL);

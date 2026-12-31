@@ -503,17 +503,62 @@
   #cstSave:hover { background:#0b67c0; }
   #cstReset { border:1px solid #cdd7e2; background:#f6f9fc; color:#12263a; }
   #cstReset:hover { background:#e9f0f8; }
+  /* ===== v6.3 变量 / 历史 页签 ===== */
+  .vsec { margin-bottom:10px; }
+  .vsec-h { color:#5f6b78; font-size:12px; margin:0 0 4px; }
+  .vlist { border:1px solid #e3e8ee; border-radius:6px; max-height:126px; overflow:auto; }
+  .vlist:empty { display:none; }
+  .vrow { display:flex; gap:8px; align-items:center; padding:4px 9px; border-bottom:1px solid #f0f3f6;
+          font:13px/1.7 Consolas,"Courier New",monospace; }
+  .vrow:last-child { border-bottom:none; }
+  .vrow .vname { flex:none; min-width:62px; color:#12263a; font-weight:600; }
+  .vrow .vdef { flex:1; min-width:0; color:#7c8899; word-break:break-all; }
+  .vrow .vval { flex:none; max-width:44%; text-align:right; color:#0a5aa8; word-break:break-all; }
+  .vrow .vdel, .hrow .hdel, .hrow .huse { flex:none; border:1px solid #d8e0e8; background:#f6f9fc; color:#5f6b78;
+      border-radius:4px; height:22px; padding:0 7px; font:12px "Microsoft YaHei",sans-serif; cursor:default; }
+  .vrow .vdel:hover, .hrow .hdel:hover { background:#fdecea; color:#c0392b; border-color:#f3c7c2; }
+  .hrow .huse:hover { background:#e9f0f8; color:#0a5aa8; }
+  .vadd { display:flex; gap:6px; margin-top:6px; }
+  .vadd input { flex:1; min-width:0; height:28px; padding:0 8px; border:1px solid #cdd7e2; border-radius:6px;
+                font:13px Consolas,"Courier New",monospace; outline:none; }
+  .vadd input:focus { border-color:#0a5aa8; box-shadow:0 0 0 2px rgba(10,90,168,.14); }
+  .vadd button, #varsExport, #varImpBtn, #scratchMd, #scratchCsv, #scratchAll, #scratchNone {
+      flex:none; height:28px; padding:0 10px; border:1px solid #cdd7e2; border-radius:6px; background:#f6f9fc;
+      color:#12263a; font:12.5px "Microsoft YaHei",sans-serif; cursor:default; }
+  .vadd button:hover, #varsExport:hover, #varImpBtn:hover, #scratchMd:hover, #scratchCsv:hover,
+  #scratchAll:hover, #scratchNone:hover { background:#e9f0f8; }
+  #memVal { font:13px/1.7 Consolas,"Courier New",monospace; color:#0a5aa8; }
+  #varImp { width:100%; box-sizing:border-box; height:58px; padding:6px 8px; border:1px solid #cdd7e2; border-radius:6px;
+            font:13px/1.6 Consolas,"Courier New",monospace; resize:vertical; outline:none; }
+  #varImp:focus { border-color:#0a5aa8; box-shadow:0 0 0 2px rgba(10,90,168,.14); }
+  .hfind { display:flex; gap:6px; align-items:center; }
+  #histSearch { flex:1; min-width:0; height:28px; padding:0 8px; border:1px solid #cdd7e2; border-radius:6px;
+                font:13px "Microsoft YaHei",sans-serif; outline:none; }
+  #histSearch:focus { border-color:#0a5aa8; box-shadow:0 0 0 2px rgba(10,90,168,.14); }
+  #histLimit { flex:none; height:28px; border:1px solid #cdd7e2; border-radius:6px; background:#fff;
+               font:12.5px "Microsoft YaHei",sans-serif; }
+  #histList { max-height:236px; overflow:auto; border:1px solid #e3e8ee; border-radius:6px; margin:8px 0; }
+  #histList:empty { display:none; }
+  .hrow { display:flex; gap:6px; align-items:center; padding:4px 8px; border-bottom:1px solid #f0f3f6;
+          font:13px/1.7 Consolas,"Courier New",monospace; }
+  .hrow:last-child { border-bottom:none; }
+  .hrow .hstar { flex:none; width:24px; height:22px; border:none; background:transparent; color:#c9d3de;
+                 font-size:14px; cursor:default; padding:0; }
+  .hrow .hstar.on { color:#f0a020; }
+  .hrow .hexp { flex:1; min-width:0; word-break:break-all; cursor:default; }
+  .hrow .hexp:hover { color:#0a5aa8; text-decoration:underline; }
+  .srow .schk { flex:none; width:14px; height:14px; margin:0; }
 </style>
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v6.2">表格</span>
+  <span id="title" title="Excel 计算器 v6.3">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
     <span>换算</span>
   </button>
-  <button id="toolBtn" type="button" title="草稿纸 / 批量计算 / 卡片图">
+  <button id="toolBtn" type="button" title="草稿纸 / 批量计算 / 卡片图 / 常数 / 变量 / 历史">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 2.2l4 4-7.6 7.6H2.2v-4z"/><path d="M8.2 3.8l4 4"/></svg>
     <span>工具</span>
   </button>
@@ -560,6 +605,8 @@
       <button type="button" class="ttab" data-tab="batch">批量计算</button>
       <button type="button" class="ttab" data-tab="card">卡片图</button>
       <button type="button" class="ttab" data-tab="cst">常数</button>
+      <button type="button" class="ttab" data-tab="vars">变量</button>
+      <button type="button" class="ttab" data-tab="hist">历史</button>
     </div>
     <div class="tpanel on" id="tp-scratch">
       <div id="scratchList"></div>
@@ -568,7 +615,14 @@
         <button id="scratchGo" type="button">计算</button>
         <button id="scratchClear" type="button" title="清空草稿纸">清空</button>
       </div>
-      <div class="thint">支持单位（3.5m+250mm、10kN*2m）、变量（a=3m）、def、solve/interp；点击某行可把算式放回输入框。内容自动保存。</div>
+      <div class="trow tbtns" style="margin-top:8px">
+        <button id="scratchMd" type="button" title="把草稿纸全部算式和结果导出为 Markdown">导出 .md</button>
+        <button id="scratchCsv" type="button" title="把草稿纸全部算式和结果导出为 CSV（Excel 可直接打开）">导出 .csv</button>
+        <button id="scratchAll" type="button" title="勾选全部成功的条目（卡片图只画勾选的）">全选成功项</button>
+        <button id="scratchNone" type="button" title="取消勾选">清空勾选</button>
+        <span id="scratchMsg" class="thint"></span>
+      </div>
+      <div class="thint">支持单位（3.5m+250mm、10kN*2m）、变量（a=3m）、def、solve/interp；点击某行可把算式放回输入框，勾选后可在「卡片图」里只画选中的条目。内容自动保存。</div>
     </div>
     <div class="tpanel" id="tp-batch">
       <div class="trow">
@@ -598,13 +652,60 @@
       </div>
       <div class="thint">常数按 SI 基准单位存数值（g0 = 9.80665 m/s²、e_steel = 2.06e11 Pa）；量纲列 L/M/T 表示长度、质量、时间的幂次，改完点保存写入 constants.txt，立即生效，也可以用记事本直接编辑该文件。</div>
     </div>
+    <div class="tpanel" id="tp-vars">
+      <div class="vsec">
+        <div class="vsec-h">变量</div>
+        <div id="varList" class="vlist"></div>
+        <div class="vadd">
+          <input id="varAdd" type="text" spellcheck="false" placeholder="a=3m（写 名字=表达式，回车新增或覆盖）">
+          <button id="varAddBtn" type="button">添加</button>
+        </div>
+      </div>
+      <div class="vsec">
+        <div class="vsec-h">自定义函数</div>
+        <div id="fnList" class="vlist"></div>
+        <div class="vadd">
+          <input id="fnAdd" type="text" spellcheck="false" placeholder="def f(x)=x*2（回车新增或覆盖）">
+          <button id="fnAddBtn" type="button">添加</button>
+        </div>
+      </div>
+      <div class="vsec">
+        <div class="vsec-h">记忆（M）</div>
+        <div id="memVal">—</div>
+      </div>
+      <div class="trow tbtns">
+        <button id="varsExport" type="button" title="把变量和自定义函数导出成 .txt（可再导入）">导出 .txt</button>
+        <span id="varsMsg" class="thint"></span>
+      </div>
+      <div class="trow">
+        <textarea id="varImp" spellcheck="false" placeholder="导入：把导出的内容粘贴到这里，一行一条（a=3m / def f(x)=x*2），再点「导入」"></textarea>
+      </div>
+      <div class="trow tbtns">
+        <button id="varImpBtn" type="button">导入</button>
+        <span class="thint" id="varsHint">变量、函数、记忆都存在本机注册表（重启还在）；改完立即生效，底栏算式可直接用。</span>
+      </div>
+    </div>
+    <div class="tpanel" id="tp-hist">
+      <div class="hfind">
+        <input id="histSearch" type="text" spellcheck="false" placeholder="搜索历史（算式里的任意字符）">
+        <span class="thint" style="flex:none">保留</span>
+        <select id="histLimit" title="历史最多保留多少条（改完立即生效，超出的最旧记录会被删掉）">
+          <option value="20">20 条</option>
+          <option value="50">50 条</option>
+          <option value="100">100 条</option>
+          <option value="200">200 条</option>
+        </select>
+      </div>
+      <div id="histList"></div>
+      <div class="thint">点算式放回底栏输入框；★ 收藏的排在前面（底栏 ↑↓ 翻的还是按时间）。条数改小后把最旧的记录一并删掉。</div>
+    </div>
     <div class="tpanel" id="tp-card">
       <div id="cardPreview"></div>
       <div class="trow tbtns">
         <button id="cardCopy" type="button">复制为图片</button>
         <span id="cardMsg" class="thint"></span>
       </div>
-      <div class="thint">把草稿纸里最近 8 条算成功的结果排成一张卡片图，复制后可直接粘贴到微信 / 文档。</div>
+      <div class="thint">把草稿纸里<b>勾选</b>的成功的条目排成一张卡片图（一条没勾选时取最近 8 条），复制后可直接粘贴到微信 / 文档。</div>
     </div>
   </div>
 </div>
@@ -3642,7 +3743,7 @@
           '<div class="hp-keys">' +
             '<div class="hp-key"><kbd>Enter</kbd>出结果并复制</div>' +
             '<div class="hp-key"><kbd>Esc</kbd>清空输入（空时再按收起）</div>' +
-            '<div class="hp-key"><kbd>↑</kbd><kbd>↓</kbd>翻历史（50 条）</div>' +
+            '<div class="hp-key"><kbd>↑</kbd><kbd>↓</kbd>翻历史（保留条数见工具→历史，20~200）</div>' +
             '<div class="hp-key"><kbd>点结果</kbd>或「复制」即复制</div>' +
             '<div class="hp-key"><kbd>+5</kbd><kbd>*2</kbd>接着上次结果算</div>' +
             '<div class="hp-key"><kbd>ans</kbd>代表上次结果</div>' +
@@ -3655,7 +3756,7 @@
       } else {
         html +=
           '<div class="hpm">' +
-            '<div class="hpm-tabs"><span class="on">草稿纸</span><span>批量计算</span><span>卡片图</span><span>常数</span></div>' +
+            '<div class="hpm-tabs"><span class="on">草稿纸</span><span>批量计算</span><span>卡片图</span><span>常数</span><span>变量</span><span>历史</span></div>' +
             '<div class="hpm-row"><i>1</i><b>3.5m+250mm</b><em>= 3.75 m</em></div>' +
             '<div class="hpm-row"><i>2</i><b>r1*2</b><em>= 7.5 m</em></div>' +
             '<div class="hpm-row hl"><i>3</i><b>r2/3</b><em>= 2.5 m</em></div>' +
@@ -3663,7 +3764,7 @@
           '</div>' +
           '<div class="hp-scap"><b>1</b>一行一条算式 <b>2</b>r1 = 第 1 行结果，r2 = 第 2 行…… <b>3</b>点某行放回输入框改（自动存 200 条）</div>' +
           '<div class="hpm">' +
-            '<div class="hpm-tabs"><span>草稿纸</span><span class="on">批量计算</span><span>卡片图</span><span>常数</span></div>' +
+            '<div class="hpm-tabs"><span>草稿纸</span><span class="on">批量计算</span><span>卡片图</span><span>常数</span><span>变量</span><span>历史</span></div>' +
             '<div class="hpm-2">' +
               '<div><div class="hpm-lab">数据（每行一组）</div><div class="hpm-box">100,2\n200,3\n300,4</div></div>' +
               '<div><div class="hpm-lab">算式</div><div class="hpm-box">x1*x2</div>' +
@@ -3672,13 +3773,14 @@
           '</div>' +
           '<div class="hp-scap"><b>1</b>多列用逗号 / 制表符 / 空格分开 <b>2</b>x = 第 1 个数，多列写 x1 x2 <b>3</b>「复制结果」或「写入表格」（从选中格往下），最多 500 行</div>' +
           '<div class="hpm">' +
-            '<div class="hpm-tabs"><span>草稿纸</span><span>批量计算</span><span>卡片图</span><span class="on">常数</span></div>' +
+            '<div class="hpm-tabs"><span>草稿纸</span><span>批量计算</span><span>卡片图</span><span class="on">常数</span><span>变量</span><span>历史</span></div>' +
             '<div class="hpm-row"><i></i><b>g0</b><em>9.80665 m/s&#178;</em></div>' +
             '<div class="hpm-in"><span>10</span><u>保存</u></div>' +
           '</div>' +
           '<div class="hp-scap"><b>1</b>改数值点「保存」立即生效（写进同目录 constants.txt） <b>2</b>也可用记事本改：一行 名字=数值,dl,dm,dt（m / kg / s 基准）</div>' +
           '<div class="hp-kv" style="margin-top:8px">' +
-            hpKv('卡片', '草稿纸最近 8 条结果画成卡片图，「复制图片」直接粘到微信 / 文档 / PPT') +
+            hpKv('卡片', '勾选草稿纸里的条目排成卡片图（没勾选时取最近 8 条），「复制图片」直接粘到微信 / 文档 / PPT') +
+            hpKv('新页签', '「变量」看/删/加变量与函数（可导出导入 .txt）；「历史」搜索、★ 收藏置顶、保留条数 20~200') +
             hpKv('命令行', '<b>ExcelCalc.exe -e "50mm^2*235MPa"</b> → 11.75 kN；加 <b>--json</b>、<b>--stdin</b>，<b>-v</b> 版本、<b>-h</b> 用法') +
           '</div>';
       }
@@ -3758,6 +3860,16 @@
     updPct.classList.toggle('on', !!on);
     if (on) updPct.textContent = '已下载 ' + Math.max(0, Math.min(100, pct || 0)) + '%';
   }
+  /* 版本号比较：a < b 返回 true（按段比较数字，段数不同按 0 补齐） */
+  function updVerLess(x, y) {
+    var a = String(x || '').split('.'), b = String(y || '').split('.');
+    var n = Math.max(a.length, b.length);
+    for (var i = 0; i < n; i++) {
+      var p = parseInt(a[i], 10) || 0, q = parseInt(b[i], 10) || 0;
+      if (p !== q) return p < q;
+    }
+    return false;
+  }
   window.__upd = function (st, a, b, c) {
     a = a == null ? '' : String(a);
     b = b == null ? '' : String(b);
@@ -3811,15 +3923,24 @@
     }
     if (st === 'available') {
       updNext = b;
-      updTitle.textContent = '发现新版本 v' + b;
+      /* v6.3：服务器版本低于本机 = 后台「切换此版」回退，文案改成「切换 / 回退」 */
+      var updDown = updVerLess(b, a);
+      updTitle.textContent = updDown ? '服务器已切换到 v' + b : '发现新版本 v' + b;
       updMsg.innerHTML = '';
-      updMsg.appendChild(document.createTextNode('当前版本 v' + a + '，最新版本 '));
+      updMsg.appendChild(document.createTextNode('当前版本 v' + a + '，'));
       var bb = document.createElement('b');
       bb.textContent = 'v' + b;
-      updMsg.appendChild(bb);
-      updMsg.appendChild(document.createTextNode(
-        updVers.length > 1 ? '（落后 ' + updVers.length + ' 个版本）' : ''));
-      updMsg.appendChild(document.createTextNode(' 已发布，是否现在更新？'));
+      if (updDown) {
+        updMsg.appendChild(document.createTextNode('服务器已把发布版本切换为 '));
+        updMsg.appendChild(bb);
+        updMsg.appendChild(document.createTextNode('（回退），是否现在按服务器版本更新？'));
+      } else {
+        updMsg.appendChild(document.createTextNode('最新版本 '));
+        updMsg.appendChild(bb);
+        updMsg.appendChild(document.createTextNode(
+          updVers.length > 1 ? '（落后 ' + updVers.length + ' 个版本）' : ''));
+        updMsg.appendChild(document.createTextNode(' 已发布，是否现在更新？'));
+      }
       var notesNode = updNotesNode();
       if (notesNode) updMsg.appendChild(notesNode);
       var tip = document.createElement('div');
@@ -3827,9 +3948,9 @@
       tip.textContent = '更新只替换程序文件，不会动你的 unitconv.json（单位词典）和表格数据。';
       updMsg.appendChild(tip);
       updBarShow(false);
-      updBtn('立即更新', 'pri', function () { updPost('upd-install'); });
+      updBtn(updDown ? '切换到 v' + b : '立即更新', 'pri', function () { updPost('upd-install'); });
       updBtn('稍后', '', function () { updPost('upd-dismiss'); updClose(); });
-      updBtn('跳过此版本', 'mini', function () { updPost('upd-skip|' + b); updClose(); });
+      updBtn(updDown ? '跳过这个版本' : '跳过此版本', 'mini', function () { updPost('upd-skip|' + b); updClose(); });
       updBtn('今天不再提醒', 'mini', function () { updPost('upd-snooze|' + b); updClose(); });
       updMask.classList.add('on');
       return;
@@ -4396,6 +4517,23 @@
       var r = rows[i];
       var d = rowEl(i, r.expr, (r.ok ? '= ' : '') + r.text, !r.ok);
       d.title = '点击把这条算式放回输入框';
+      if (r.ok) {
+        /* v6.3：勾选后卡片图只画选中的条目 */
+        var ck = document.createElement('input');
+        ck.type = 'checkbox';
+        ck.className = 'schk';
+        ck.checked = !!r.sel;
+        ck.title = '勾选后出现在卡片图里';
+        (function (k, box2) {
+          ck.addEventListener('click', function (e) {
+            e.stopPropagation();
+            rows[k].sel = e.currentTarget.checked;
+            saveRows();
+            renderCardPreview();
+          });
+        })(i);
+        d.insertBefore(ck, d.firstChild);
+      }
       (function (k) {
         d.addEventListener('click', function () { $('scratchEdit').value = rows[k].expr; $('scratchEdit').focus(); });
       })(i);
@@ -4403,6 +4541,46 @@
     }
     box.scrollTop = box.scrollHeight;
     renderCardPreview();
+  }
+  /* v6.3：草稿纸导出（.md / .csv） */
+  function b64Of(str) {
+    var u;
+    if (typeof TextEncoder !== 'undefined') u = new TextEncoder().encode(str);
+    else { var t = unescape(encodeURIComponent(str)); u = new Uint8Array(t.length); for (var i = 0; i < t.length; i++) u[i] = t.charCodeAt(i); }
+    var bin = '', CH = 0x8000;
+    for (var j = 0; j < u.length; j += CH) bin += String.fromCharCode.apply(null, u.subarray(j, j + CH));
+    return btoa(bin);
+  }
+  function mdEsc(x) { return String(x).replace(/\|/g, '\\|').replace(/\r?\n/g, ' '); }
+  function csvCell(x) {
+    var t = String(x);
+    return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+  }
+  function scratchExport(kind) {
+    if (!rows.length) { $('scratchMsg').textContent = '草稿纸是空的'; return; }
+    var txt, name;
+    if (kind === 'md') {
+      var L = ['# 草稿纸（Excel 计算器 v6.3）', '', '导出时间：' + new Date().toLocaleString('zh-CN'), '',
+               '| # | 算式 | 结果 |', '|---|---|---|'];
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        L.push('| ' + (i + 1) + ' | `' + mdEsc(r.expr) + '` | ' + mdEsc(r.ok ? r.text : '出错：' + r.text) + ' |');
+      }
+      txt = L.join('\n') + '\n';
+      name = '草稿纸.md';
+    } else {
+      var C = ['序号,算式,结果,状态'];
+      for (var k = 0; k < rows.length; k++) {
+        var q = rows[k];
+        C.push([k + 1, csvCell(q.expr), csvCell(q.text), q.ok ? '成功' : '出错'].join(','));
+      }
+      txt = '\ufeff' + C.join('\r\n') + '\r\n';
+      name = '草稿纸.csv';
+    }
+    try {
+      wv.postMessage((kind === 'md' ? 'save-md|' : 'save-csv|') + name + '|' + b64Of(txt));
+      $('scratchMsg').textContent = '已发起导出：' + name;
+    } catch (e) { $('scratchMsg').textContent = '导出失败：' + e.message; }
   }
   function substRefs(expr) {
     return expr.replace(/\br(\d+)\b/g, function (m0, n) {
@@ -4490,8 +4668,14 @@
   }
 
   function cardList() {
-    var ok = [];
-    for (var i = 0; i < rows.length; i++) if (rows[i].ok) ok.push(rows[i]);
+    /* v6.3：有勾选就只画勾选的（最多 24 条），一条没勾选时仍取最近 8 条 */
+    var ok = [], pick = [];
+    for (var i = 0; i < rows.length; i++) {
+      if (!rows[i].ok) continue;
+      ok.push(rows[i]);
+      if (rows[i].sel) pick.push(rows[i]);
+    }
+    if (pick.length) return pick.slice(-24);
     return ok.slice(-8);
   }
   function drawCard(list) {
@@ -4505,7 +4689,7 @@
     g.fillStyle = grad; g.fillRect(0, 0, W, h);
     g.fillStyle = '#ffb547'; g.fillRect(0, 0, W, 5);
     g.fillStyle = '#ffffff'; g.font = '600 20px "Microsoft YaHei","Segoe UI",sans-serif';
-    g.fillText('Excel 计算器 v6.0', pad, pad + 26);
+    g.fillText('Excel 计算器 v6.3', pad, pad + 26);
     g.fillStyle = '#9fc2e0'; g.font = '12px "Microsoft YaHei","Segoe UI",sans-serif';
     g.fillText(new Date().toLocaleString('zh-CN'), pad, pad + 46);
     var y = pad + 84;
@@ -4528,7 +4712,7 @@
     if (!list.length) {
       var d = document.createElement('div');
       d.className = 'thint';
-      d.textContent = '草稿纸里还没有算成功的条目；先去「草稿纸」算几条，再回来生成卡片图。';
+      d.textContent = '草稿纸里还没有算成功的条目；先去「草稿纸」算几条（可勾选要上图的条目），再回来生成卡片图。';
       box.appendChild(d);
       return;
     }
@@ -4628,6 +4812,8 @@
     for (i = 0; i < ps.length; i++) ps[i].classList.toggle('on', ps[i].id === 'tp-' + t);
     if (t === 'card') renderCardPreview();
     if (t === 'cst') { try { wv.postMessage('cst-get'); } catch (e) {} }
+    if (t === 'vars') { try { wv.postMessage('vars-get'); } catch (e) {} }
+    if (t === 'hist') { try { wv.postMessage('hist-get'); } catch (e) {} }
   }
   function openTool() {
     $('toolMask').classList.add('on');
@@ -4661,6 +4847,186 @@
   $('cardCopy').addEventListener('click', copyCard);
   $('cstSave').addEventListener('click', function () { cstSave(false); });
   $('cstReset').addEventListener('click', function () { cstSave(true); });
+  /* ===== v6.3 变量 / 函数管理器 ===== */
+  var varRows = [], fnRows = [], memText = '';
+  function parseVars(body) {
+    varRows = []; fnRows = []; memText = '';
+    var ls = String(body || '').split('\n');
+    for (var i = 0; i < ls.length; i++) {
+      var ln = ls[i];
+      if (!ln) continue;
+      var p = ln.split('\t');
+      if (p[0] === 'm') memText = p[1] || '';
+      else if (p[0] === 'v' && p[1]) varRows.push({ name: p[1], def: p[2] || '', show: p[3] || '' });
+      else if (p[0] === 'f' && p[1]) fnRows.push({ name: p[1], par: p[2] || '', body: p[3] || '' });
+    }
+    renderVars();
+  }
+  function renderVars() {
+    var box = $('varList');
+    box.innerHTML = '';
+    for (var i = 0; i < varRows.length; i++) {
+      (function (r) {
+        var d = document.createElement('div');
+        d.className = 'vrow';
+        var nm = document.createElement('span'); nm.className = 'vname'; nm.textContent = r.name;
+        var df = document.createElement('span'); df.className = 'vdef'; df.textContent = r.def || '—';
+        df.title = '定义：' + (r.def || '');
+        var vl = document.createElement('span'); vl.className = 'vval'; vl.textContent = r.show ? '= ' + r.show : '';
+        var bt = document.createElement('button'); bt.type = 'button'; bt.className = 'vdel'; bt.textContent = '删除';
+        bt.title = '删除变量 ' + r.name;
+        bt.addEventListener('click', function () { wv.postMessage('varcmd|del ' + r.name); });
+        d.appendChild(nm); d.appendChild(df); d.appendChild(vl); d.appendChild(bt);
+        box.appendChild(d);
+      })(varRows[i]);
+    }
+    var fb = $('fnList');
+    fb.innerHTML = '';
+    for (var j = 0; j < fnRows.length; j++) {
+      (function (r) {
+        var d = document.createElement('div');
+        d.className = 'vrow';
+        var nm = document.createElement('span'); nm.className = 'vname'; nm.textContent = r.name + '(' + r.par + ')';
+        var df = document.createElement('span'); df.className = 'vdef'; df.textContent = '=' + (r.body || '');
+        var bt = document.createElement('button'); bt.type = 'button'; bt.className = 'vdel'; bt.textContent = '删除';
+        bt.title = '删除自定义函数 ' + r.name;
+        bt.addEventListener('click', function () { wv.postMessage('varcmd|undef ' + r.name); });
+        d.appendChild(nm); d.appendChild(df); d.appendChild(bt);
+        fb.appendChild(d);
+      })(fnRows[j]);
+    }
+    $('memVal').textContent = memText ? memText : '—';
+  }
+  wv.addEventListener('message', function (ev) {
+    var m = ev && ev.data;
+    if (typeof m !== 'string' || m.indexOf('vars|') !== 0) return;
+    parseVars(m.slice(5));
+  });
+  wv.addEventListener('message', function (ev) {
+    var m = ev && ev.data;
+    if (typeof m !== 'string' || m.indexOf('varsmsg|') !== 0) return;
+    var t = m.slice(8);
+    if (t) $('varsMsg').textContent = t;
+  });
+  function varSendAdd() {
+    var v = $('varAdd').value.trim();
+    if (!v) { $('varAdd').focus(); return; }
+    $('varsMsg').textContent = '';
+    wv.postMessage('varcmd|' + v);
+    $('varAdd').value = '';
+  }
+  function fnSendAdd() {
+    var v = $('fnAdd').value.trim();
+    if (!v) { $('fnAdd').focus(); return; }
+    if (v.indexOf('def ') !== 0) v = 'def ' + v;
+    $('varsMsg').textContent = '';
+    wv.postMessage('varcmd|' + v);
+    $('fnAdd').value = '';
+  }
+  $('varAddBtn').addEventListener('click', varSendAdd);
+  $('varAdd').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); varSendAdd(); } });
+  $('fnAddBtn').addEventListener('click', fnSendAdd);
+  $('fnAdd').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); fnSendAdd(); } });
+  $('varsExport').addEventListener('click', function () {
+    if (!varRows.length && !fnRows.length) { $('varsMsg').textContent = '还没有变量和函数'; return; }
+    var L = [];
+    for (var i = 0; i < varRows.length; i++) if (varRows[i].def) L.push(varRows[i].name + '=' + varRows[i].def);
+    for (var j = 0; j < fnRows.length; j++) L.push('def ' + fnRows[j].name + '(' + fnRows[j].par + ')=' + fnRows[j].body);
+    var txt = L.join('\r\n') + '\r\n';
+    try {
+      wv.postMessage('save-txt|变量与函数.txt|' + b64Of(txt));
+      $('varsMsg').textContent = '已发起导出：变量与函数.txt（' + L.length + ' 条）';
+    } catch (e) { $('varsMsg').textContent = '导出失败：' + e.message; }
+  });
+  $('varImpBtn').addEventListener('click', function () {
+    var t = $('varImp').value.replace(/\r/g, '');
+    var ls = t.split('\n').map(function (x) { return x.replace(/^\s+|\s+$/g, ''); }).filter(function (x) { return x !== ''; });
+    if (!ls.length) { $('varsMsg').textContent = '请先粘贴要导入的内容'; return; }
+    wv.postMessage('varimport|' + ls.join('\n'));
+    $('varImp').value = '';
+  });
+
+  /* ===== v6.3 历史（搜索 / 收藏置顶 / 保留条数） ===== */
+  var histRows = [], histCap = 50, histStarFirst = true;
+  function parseHist(body) {
+    histRows = []; histCap = 50;
+    var ls = String(body || '').split('\n');
+    for (var i = 0; i < ls.length; i++) {
+      var ln = ls[i];
+      if (!ln) continue;
+      var p = ln.split('\t');
+      if (p[0] === 'cap') { histCap = parseInt(p[1], 10) || 50; continue; }
+      if (p.length >= 2) histRows.push({ star: p[0] === '1', expr: ln.slice(p[0].length + 1) });
+    }
+    $('histLimit').value = String(histCap);
+    renderHist();
+  }
+  function renderHist() {
+    var box = $('histList');
+    box.innerHTML = '';
+    var q = $('histSearch').value.trim().toLowerCase();
+    var list = histRows.filter(function (r) { return !q || r.expr.toLowerCase().indexOf(q) >= 0; });
+    list = list.filter(function (r) { return r.star; }).concat(list.filter(function (r) { return !r.star; }));
+    if (!list.length) {
+      var d = document.createElement('div');
+      d.className = 'hrow';
+      var s = document.createElement('span');
+      s.className = 'thint';
+      s.textContent = histRows.length ? '没有匹配的历史' : '还没有历史：在底栏算几条就有了';
+      d.appendChild(s);
+      box.appendChild(d);
+      return;
+    }
+    for (var i = 0; i < list.length; i++) {
+      (function (r) {
+        var d = document.createElement('div');
+        d.className = 'hrow';
+        var st = document.createElement('button'); st.type = 'button';
+        st.className = 'hstar' + (r.star ? ' on' : ''); st.textContent = r.star ? '★' : '☆';
+        st.title = r.star ? '取消收藏（不再置顶）' : '收藏并置顶';
+        st.addEventListener('click', function () { wv.postMessage('hist-star|' + r.expr); });
+        var ex = document.createElement('span'); ex.className = 'hexp'; ex.textContent = r.expr;
+        ex.title = '点击放回底栏输入框';
+        ex.addEventListener('click', function () { wv.postMessage('hist-use|' + r.expr); $('histMsgUse').textContent = '已填入底栏输入框'; });
+        var us = document.createElement('button'); us.type = 'button'; us.className = 'huse'; us.textContent = '填入';
+        us.addEventListener('click', function () { wv.postMessage('hist-use|' + r.expr); $('histMsgUse').textContent = '已填入底栏输入框'; });
+        var dl = document.createElement('button'); dl.type = 'button'; dl.className = 'hdel'; dl.textContent = '删除';
+        dl.addEventListener('click', function () { wv.postMessage('hist-del|' + r.expr); });
+        d.appendChild(st); d.appendChild(ex); d.appendChild(us); d.appendChild(dl);
+        box.appendChild(d);
+      })(list[i]);
+    }
+  }
+  wv.addEventListener('message', function (ev) {
+    var m = ev && ev.data;
+    if (typeof m !== 'string' || m.indexOf('hist|') !== 0) return;
+    parseHist(m.slice(5));
+  });
+  $('histSearch').addEventListener('input', renderHist);
+  $('histLimit').addEventListener('change', function () {
+    wv.postMessage('hist-limit|' + $('histLimit').value);
+  });
+  /* 收藏后刷新列表时给一句提示 */
+  var histMsgUse = document.getElementById('histMsgUse');
+  if (!histMsgUse) {
+    histMsgUse = document.createElement('span');
+    histMsgUse.id = 'histMsgUse';
+    histMsgUse.className = 'thint';
+    document.getElementById('tp-hist').insertBefore(histMsgUse, document.getElementById('histList').nextSibling);
+  }
+
+  $('scratchMd').addEventListener('click', function () { scratchExport('md'); });
+  $('scratchCsv').addEventListener('click', function () { scratchExport('csv'); });
+  $('scratchAll').addEventListener('click', function () {
+    for (var i = 0; i < rows.length; i++) if (rows[i].ok) rows[i].sel = true;
+    saveRows(); renderRows();
+    $('scratchMsg').textContent = '已勾选全部成功的条目';
+  });
+  $('scratchNone').addEventListener('click', function () {
+    for (var i = 0; i < rows.length; i++) rows[i].sel = false;
+    saveRows(); renderRows();
+    $('scratchMsg').textContent = '已清空勾选';
+  });
   document.addEventListener('keydown', function (e) {
     if (!opened) return;
     if (e.key === 'Escape') { e.preventDefault(); closeTool(); }
