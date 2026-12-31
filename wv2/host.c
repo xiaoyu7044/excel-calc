@@ -2145,7 +2145,7 @@ static void dict_send(void) {
 
 /* ==================== 自动更新 ==================== */
 /* 版本号：发版时同时改这里、page <title> 与顶栏 title */
-#define APP_VERSION L"5.33"
+#define APP_VERSION L"5.34"
 /* 更新源地址由构建时注入（私有发布构建用 -DAPP_UPDATE_URL=L"https://..."），
    开源源码不内置任何站点地址；未注入时自动更新功能静默关闭。 */
 #ifndef APP_UPDATE_URL
@@ -2668,17 +2668,20 @@ static void diag_check_crash_prompt(void) {
         }
         CloseHandle(f);
     }
+    /* v5.34：只有真的抓到崩溃（有 crash-last.txt）才弹窗询问。
+       只剩 running.flag 而没有崩溃记录 = 上次被强制结束 / 关机 / 注销 / 模块宿主直接杀进程，
+       不是崩溃，也没有可定位的东西；以前每天开关机都弹一次「上次运行没有正常退出」，很烦。 */
+    if (!info[0]) {
+        diag_log(L"上次运行未留下正常退出记录，但没有崩溃记录（关机/注销/被强制结束），不弹窗");
+        DeleteFileW(g_diag_ctxt);
+        return;
+    }
     wchar_t msg[1800];
-    if (info[0])
-        swprintf(msg, 1800, L"上次运行时意外退出，已在本机保存崩溃记录和转储。\n\n"
-                             L"是否发送诊断信息（崩溃摘要 + 最近日志）给作者，用于定位问题？\n\n"
-                             L"选「是」发送；选「否」不发送，记录仍保留在日志目录：\n%ls", g_diag_dir);
-    else
-        swprintf(msg, 1800, L"上次运行没有正常退出。\n\n是否发送诊断信息（最近日志）给作者，用于定位问题？\n\n"
-                             L"选「是」发送；选「否」不发送，记录仍保留在日志目录：\n%ls", g_diag_dir);
+    swprintf(msg, 1800, L"上次运行时意外退出，已在本机保存崩溃记录和转储。\n\n"
+                         L"是否发送诊断信息（崩溃摘要 + 最近日志）给作者，用于定位问题？\n\n"
+                         L"选「是」发送；选「否」不发送，记录仍保留在日志目录：\n%ls", g_diag_dir);
     wchar_t summary[1200];
-    if (info[0]) swprintf(summary, 1200, L"上次运行意外退出（崩溃记录如下）\n%ls", info);
-    else upd_copy(summary, 1200, L"上次运行没有正常退出（可能被强制结束或系统关机）");
+    swprintf(summary, 1200, L"上次运行意外退出（崩溃记录如下）\n%ls", info);
     int yes = MessageBoxW(NULL, msg, L"Excel 计算器", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES;
     DeleteFileW(g_diag_ctxt);
     if (yes) diag_send_async(L"crash", summary);
@@ -6872,6 +6875,19 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         wr_cfg_load(1);
         g_ovp_valid = 0;
         theme_refresh();
+        return 0;
+    }
+    if (msg == WM_QUERYENDSESSION) {
+        /* v5.34：系统关机/注销/重启会先问这里；记一行日志，允许结束 */
+        diag_log(L"系统请求结束会话（关机/注销/重启）");
+        return TRUE;
+    }
+    if (msg == WM_ENDSESSION) {
+        /* v5.34：真在关机/注销 → 清掉 running.flag 并写「退出」，下次启动不再误报上次没正常退出 */
+        if (wp) {
+            diag_log(L"系统正在关机/注销，按正常退出处理");
+            diag_shutdown();
+        }
         return 0;
     }
     switch (msg) {
