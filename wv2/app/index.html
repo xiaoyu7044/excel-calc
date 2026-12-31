@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v6.1</title>
+<title>Excel 计算器 v6.2</title>
 <script>
 /* v5.26：页面脚本错误 → 宿主写入本地诊断日志（page-log| 消息，宿主去重限流在下面做） */
 (function () {
@@ -355,6 +355,30 @@
   .hp-card .a { font: 700 12.5px Consolas, "DejaVu Sans Mono", monospace; color: var(--uc-num); white-space: nowrap; }
   .hp-note { margin-top: 7px; font-size: 11.5px; color: var(--uc-muted); line-height: 1.6; }
   .hp-note .hph { font-weight: 700; color: var(--uc-num); }
+  /* v6.2：帮助页紧凑条目（一句一条）+ 面板示意图（用区块画，跟随主题） */
+  .hp-kv { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
+  .hp-kvrow { display: flex; align-items: baseline; gap: 7px; font-size: 11.5px; color: var(--uc-muted); line-height: 1.45; }
+  .hp-kvrow > span { flex: none; width: 36px; text-align: right; color: var(--uc-num); font: 600 11px "Microsoft YaHei", sans-serif; white-space: nowrap; }
+  .hp-kvrow > div { flex: 1; min-width: 0; }
+  .hp-kvrow b { font-weight: 600; color: var(--uc-ink); font-family: Consolas, "DejaVu Sans Mono", monospace; }
+  .hpm { margin-top: 7px; border: 1px solid var(--uc-line); border-radius: 8px; background: var(--uc-card); padding: 6px 7px; }
+  .hpm-tabs { display: flex; gap: 4px; margin-bottom: 5px; }
+  .hpm-tabs span { padding: 1px 7px; border: 1px solid transparent; border-radius: 5px; font: 11px "Microsoft YaHei", sans-serif; color: var(--uc-muted); }
+  .hpm-tabs span.on { background: var(--uc-tint); border-color: #9cc6ee; color: var(--uc-num); font-weight: 600; }
+  .hpm-row { display: flex; align-items: center; gap: 6px; height: 21px; font: 11.5px Consolas, "DejaVu Sans Mono", monospace; }
+  .hpm-row i { flex: none; width: 12px; text-align: right; font-style: normal; color: var(--uc-muted); }
+  .hpm-row b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: var(--uc-ink); }
+  .hpm-row em { flex: none; font-style: normal; font-weight: 700; color: var(--uc-num); }
+  .hpm-row.hl { background: var(--uc-tint); border-radius: 4px; }
+  .hpm-in { display: flex; gap: 5px; margin-top: 4px; }
+  .hpm-in span { flex: 1; border: 1px solid var(--uc-input); border-radius: 4px; padding: 0 6px; font: 11.5px/20px Consolas, "DejaVu Sans Mono", monospace; color: var(--uc-ink); }
+  .hpm-in u { flex: none; text-decoration: none; padding: 0 9px; border-radius: 4px; background: var(--uc-num); color: #fff; font: 600 11px/20px "Microsoft YaHei", sans-serif; }
+  html[data-theme="dark"] .hpm-in u { color: #0d2b45; }
+  .hpm-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .hpm-lab { font-size: 10.5px; color: var(--uc-muted); margin-bottom: 2px; }
+  .hpm-box { border: 1px solid var(--uc-line); border-radius: 4px; background: var(--uc-soft); padding: 2px 6px; font: 11.5px/17px Consolas, "DejaVu Sans Mono", monospace; color: var(--uc-ink); white-space: pre; overflow: hidden; }
+  .hpm-box.res { border-color: #9cc6ee; background: var(--uc-tint); color: var(--uc-num); font-weight: 700; }
+  .hpm-fig { margin-top: 8px; }
   .hp-note b { font-weight: 600; color: var(--uc-ink); font-family: Consolas, "DejaVu Sans Mono", monospace; }
   /* 模拟底栏（示意）：输入 / 结果 / 复制 三步 */
   .hp-bar { display: flex; align-items: center; gap: 6px; height: 38px; padding: 0 8px; border: 1px solid #c9d5e2; border-radius: 9px; background: linear-gradient(#ffffff, #f4f7fa); box-shadow: 0 1px 3px rgba(10,25,45,.10); }
@@ -483,7 +507,7 @@
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v6.1">表格</span>
+  <span id="title" title="Excel 计算器 v6.2">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
@@ -3533,6 +3557,7 @@
     function helpRemember() {
       try { localStorage.setItem(HELP_MEM, JSON.stringify({ t: helpTab, c: helpCat })); } catch (e1) {}
     }
+    function hpKv(k, v) { return '<div class="hp-kvrow"><span>' + k + '</span><div>' + v + '</div></div>'; }
     function helpEsc(s) {
       return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
@@ -3558,12 +3583,28 @@
           '<div class="hp-cards" style="margin-top:8px">' + card('sqrt(16)', '4') + card('C(10,3)', '120') + card('(2+3)*1000', '5000') + card('1,234.56*2', '2469.12') + '</div>' +
           '<div class="hp-cards" style="margin-top:8px">' +
             card('3.5m+250mm', '3.75 m') + card('50mm^2*235MPa', '11.75 kN') + card('10kN*2m', '20 kJ') +
-            card('a=3m，然后 2a+1', '7 m') + card('def hole(a,b)=sqrt(a^2+b^2)', 'hole(3m,4m) = 5 m') +
+            card('a=3m，然后 2a+1', '7 m') + card('def hole(a,b)=…', 'hole(3m,4m) = 5 m') +
             card('solve(0.5*x*235=11.75, x)', '0.1') + card('interp(5.5, 5,10, 6,13)', '11.5') +
             card('0x1F & 0x0F', '15') + card('hex(255)', '0xFF') + card('g0*100kg', '980.665 N') +
           '</div>' +
-          '<div class="hp-note">v6.0 新增：算式里直接带<b>单位</b>（结果自动配 kN / MPa 等前缀，量纲不符会报错）；<b>a=3m</b> 存变量、<b>def f(x)=…</b> 定义函数（支持单位实参）、<b>solve(方程, x)</b> 求解、<b>interp</b> 查表插值；<b>0x / 0b / 0o</b> 字面量与 <b>&amp; | ~ &lt;&lt; &gt;&gt; xor()</b> 位运算；工程常数 <b>g0 rho_steel e_steel patm</b> 等；<b>del a</b> 删变量、<b>undef f</b> 删函数、<b>M+ M- MR MC MS</b> 存内存；顶部<b>工具</b>按钮里有草稿纸、批量计算、卡片图、常数库（详见「工具」页签）。</div>' +
-          '<div class="hp-note">运算符 <b>+ - * / ^ ( )</b> · 百分号 <b>%</b> · 阶乘 <b>!</b> · 常量 <b>pi e</b> · 科学计数 <b>1e3</b><br>函数 <b>sqrt cbrt hypot abs ln log log2 log10 exp floor ceil round mod pow min max atan2 gcd lcm C P</b><br>三角 <b>sin cos tan sinh cosh tanh asin acos atan asinh acosh atanh</b> 用弧度；<b>sind cosd tand asind acosd atand</b> 用角度（<b>sind(30)</b> = 0.5）；<b>deg(x)</b> 弧度转角度、<b>rad(x)</b> 角度转弧度；<b>30°</b> 也可直接写（<b>sin(30°)</b> = 0.5）<br><b>日期</b>：<b>今天+30天</b>、<b>2026-12-28 + 2月</b>（单位 天/周/月/年）、<b>2026-12-28 - 2026-12-01</b> = 27 天；也可写 明天/后天/昨天/前天<br><b>累计器 Σ</b>：点底栏 <b>Σ</b> 或按 <b>Ctrl+Enter</b> 把当前结果累加进去，右键「累计器 Σ」可复制 / 清空<br><b>结果格式</b>：右键 → 设置 → 结果格式（自动 / 分数 如 0.75→3/4 / 科学计数）<br><b>括号自动补齐</b>：输入 <b>(</b> 自动补上 <b>)</b>，回车时漏写的右括号也会自动补。<br><b>出错定位</b>：算式写错时结果行给出原因，输入框自动选中出问题的那一段。</div>';
+          '<div class="hp-kv">' +
+            hpKv('单位', '算式里直接写单位，结果自动配 kN / MPa，量纲不符会报错') +
+            hpKv('换算', '<b>10 m to mm</b>、<b>20 &#176;C to &#176;F</b>') +
+            hpKv('变量', '<b>a=3m</b> 之后写 <b>2a+1</b>；<b>del a</b> 删除') +
+            hpKv('自定', '<b>def hole(a,b)=sqrt(a^2+b^2)</b> 定义，<b>undef hole</b> 删除') +
+            hpKv('求解', '<b>solve(0.5*x*235=11.75, x)</b> 解方程，<b>interp(5.5,5,10,6,13)</b> 查表') +
+            hpKv('进制', '<b>0x1F 0b1010 0o17</b>、<b>&amp; | ~ &lt;&lt; &gt;&gt; xor()</b>、<b>hex() bin() oct()</b>') +
+            hpKv('常数', '<b>g0 e_steel rho_steel patm</b>… 「工具 → 常数」可改') +
+            hpKv('内存', '<b>M+ M- MR MC MS</b>') +
+            hpKv('运算', '<b>+ - * / ^ ( )</b>　百分号 <b>%</b>　阶乘 <b>!</b>　常量 <b>pi e</b>　科学计数 <b>1e3</b>') +
+            hpKv('函数', '<b>sqrt cbrt hypot abs ln log log2 log10 exp floor ceil round mod pow min max atan2 gcd lcm C P</b>') +
+            hpKv('三角', '<b>sin cos tan sinh cosh tanh asin acos atan asinh acosh atanh</b> 用弧度；<b>sind cosd tand asind acosd atand</b> 用角度（<b>sind(30)</b> = 0.5）；<b>deg rad</b> 互转；<b>30&#176;</b> 直接写') +
+            hpKv('日期', '<b>今天+30天</b>、<b>2026-12-28 + 2月</b>（天/周/月/年）、两个日期相减得天；也可写 明天 后天 昨天 前天') +
+            hpKv('累计', '点底栏 <b>&#931;</b> 或按 <b>Ctrl+Enter</b> 累加，右键可复制 / 清空') +
+            hpKv('格式', '右键 → 设置 → 结果格式（自动 / 分数 / 科学计数）') +
+            hpKv('括号', '输入 <b>(</b> 自动补 <b>)</b>，回车时漏写的也会补') +
+            hpKv('出错', '红字写原因，输入框自动选中出问题的那一段') +
+          '</div>';;
       } else if (helpTab === 1) {
         var tabs = cats.map(function (c, i) {
           return '<button type="button" class="hp-tab' + (i === helpCat ? ' on' : '') + '" data-cat="' + i + '">' + helpEsc(c.name) + '</button>';
@@ -3612,18 +3653,34 @@
           '</div>' +
           '<div class="hp-note">出错时红字提示原因，上次正确结果仍保留（复制、ans 可用）；<b>空输入按 Enter</b> 会把上次结果填回输入框。</div>';
       } else {
-        function hcard(q, a) {
-          return '<div class="hp-card"><span class="q">' + helpEsc(q) + '</span><span class="a">' + helpEsc(a) + '</span></div>';
-        }
         html +=
-          '<div class="hp-scap"><b>1</b>顶部「工具」按钮打开四个页签：草稿纸 / 批量计算 / 卡片图 / 常数 <b>2</b>每页最上面一行写着怎么填 <b>3</b>算完可复制，或写回表格</div>' +
-          '<div class="hp-note"><b class="hph">草稿纸</b>：每行一条算式，逐条出结果。<b>r1</b> 代表第 1 行的结果、<b>r2</b> 第 2 行……（例：第 1 行写 <b>3.5m+250mm</b>，第 2 行写 <b>r1*2</b> → 7.5 m），在输入框里也能直接用。点某一行会把那条算式放回输入框改算；内容自动保存（最多 200 条）。</div>' +
-          '<div class="hp-cards">' + hcard('r1*2', '7.5 m') + hcard('r2/3', '2.5 m') + '</div>' +
-          '<div class="hp-note"><b class="hph">批量计算</b>：左边每行一组数据（多列用逗号 / 制表符 / 空格分开），右边写算式模板：<b>x</b> 是这一行第 1 个数，多列用 <b>x1</b>、<b>x2</b>……；一次算完，可「复制结果」或「写入表格」（从表格当前选中格往下填）。最多 500 行。</div>' +
-          '<div class="hp-cards">' + hcard('数据 100,2 / 算式 x1*x2', '200') + hcard('算式 (x1+x2)/2', '51') + '</div>' +
-          '<div class="hp-note"><b class="hph">卡片图</b>：把草稿纸最近 8 条结果画成卡片图，点「复制图片」后可直接粘到微信 / 文档 / PPT。</div>' +
-          '<div class="hp-note"><b class="hph">常数</b>：列出每个工程常数的名字、量纲和当前值，改完点「保存」，写入 exe 同目录的 <b>constants.txt</b> 并立即生效（不用重启）；也可用记事本直接改这个文件，一行一个：<b>名字=数值,dl,dm,dt</b>（SI 基准 m / kg / s，例 <b>g0=9.80665,1,0,-2</b>）。常数名不区分大小写，同名变量优先。</div>' +
-          '<div class="hp-note"><b class="hph">命令行</b>（脚本 / 批处理）：<b>ExcelCalc.exe -e "50mm^2*235MPa"</b> → 11.75 kN；加 <b>--json</b> 输出 JSON；<b>--stdin</b> 逐行读（同一次进程里 <b>a=3m</b>、<b>def f(x)=…</b> 后面的行可直接用）；<b>-v</b> 版本、<b>-h</b> 用法。</div>';
+          '<div class="hpm">' +
+            '<div class="hpm-tabs"><span class="on">草稿纸</span><span>批量计算</span><span>卡片图</span><span>常数</span></div>' +
+            '<div class="hpm-row"><i>1</i><b>3.5m+250mm</b><em>= 3.75 m</em></div>' +
+            '<div class="hpm-row"><i>2</i><b>r1*2</b><em>= 7.5 m</em></div>' +
+            '<div class="hpm-row hl"><i>3</i><b>r2/3</b><em>= 2.5 m</em></div>' +
+            '<div class="hpm-in"><span>r2/3</span><u>计算</u></div>' +
+          '</div>' +
+          '<div class="hp-scap"><b>1</b>一行一条算式 <b>2</b>r1 = 第 1 行结果，r2 = 第 2 行…… <b>3</b>点某行放回输入框改（自动存 200 条）</div>' +
+          '<div class="hpm">' +
+            '<div class="hpm-tabs"><span>草稿纸</span><span class="on">批量计算</span><span>卡片图</span><span>常数</span></div>' +
+            '<div class="hpm-2">' +
+              '<div><div class="hpm-lab">数据（每行一组）</div><div class="hpm-box">100,2\n200,3\n300,4</div></div>' +
+              '<div><div class="hpm-lab">算式</div><div class="hpm-box">x1*x2</div>' +
+              '<div class="hpm-lab" style="margin-top:5px">结果</div><div class="hpm-box res">200\n600\n1200</div></div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="hp-scap"><b>1</b>多列用逗号 / 制表符 / 空格分开 <b>2</b>x = 第 1 个数，多列写 x1 x2 <b>3</b>「复制结果」或「写入表格」（从选中格往下），最多 500 行</div>' +
+          '<div class="hpm">' +
+            '<div class="hpm-tabs"><span>草稿纸</span><span>批量计算</span><span>卡片图</span><span class="on">常数</span></div>' +
+            '<div class="hpm-row"><i></i><b>g0</b><em>9.80665 m/s&#178;</em></div>' +
+            '<div class="hpm-in"><span>10</span><u>保存</u></div>' +
+          '</div>' +
+          '<div class="hp-scap"><b>1</b>改数值点「保存」立即生效（写进同目录 constants.txt） <b>2</b>也可用记事本改：一行 名字=数值,dl,dm,dt（m / kg / s 基准）</div>' +
+          '<div class="hp-kv" style="margin-top:8px">' +
+            hpKv('卡片', '草稿纸最近 8 条结果画成卡片图，「复制图片」直接粘到微信 / 文档 / PPT') +
+            hpKv('命令行', '<b>ExcelCalc.exe -e "50mm^2*235MPa"</b> → 11.75 kN；加 <b>--json</b>、<b>--stdin</b>，<b>-v</b> 版本、<b>-h</b> 用法') +
+          '</div>';
       }
       document.getElementById('helpBody').innerHTML = html;
     }
