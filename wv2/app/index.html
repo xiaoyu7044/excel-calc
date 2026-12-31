@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Excel 计算器 v5.34</title>
+<title>Excel 计算器 v6.0</title>
 <script>
 /* v5.26：页面脚本错误 → 宿主写入本地诊断日志（page-log| 消息，宿主去重限流在下面做） */
 (function () {
@@ -408,15 +408,89 @@
   #rsz .ne { right: 0; top: 0; width: 10px; height: 10px; cursor: nesw-resize; }
   #rsz .sw { left: 0; bottom: 0; width: 10px; height: 10px; cursor: nesw-resize; }
   #rsz .se { right: 0; bottom: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+  /* ===== v6.0 工具面板：草稿纸 / 批量计算 / 卡片图 ===== */
+  #toolBtn { flex:none; height:26px; padding:0 9px; margin-right:2px; border:none; border-radius:4px;
+             background:var(--hover); color:var(--fg); display:inline-flex; align-items:center; gap:5px;
+             font:12.5px/1 "Microsoft YaHei","Segoe UI",sans-serif; cursor:default; }
+  #toolBtn:hover { background:var(--border); }
+  #toolMask { position:absolute; inset:0; display:none; align-items:center; justify-content:center;
+              background:rgba(8,24,40,.34); z-index:900; }
+  #toolMask.on { display:flex; }
+  #toolBox { width:calc(100% - 24px); max-width:620px; max-height:calc(100% - 24px); display:flex; flex-direction:column;
+             background:#fff; color:#12263a; border:1px solid #e3e8ee; border-radius:10px;
+             box-shadow:0 12px 34px rgba(8,24,40,.3); font:13px/1.6 "Microsoft YaHei","Segoe UI",sans-serif; overflow:hidden; }
+  #toolHead { display:flex; align-items:center; justify-content:space-between; padding:10px 14px 4px; }
+  #toolHead h3 { margin:0; font-size:14px; font-weight:600; }
+  #toolClose { border:none; background:transparent; color:#5f6b78; font-size:15px; cursor:default; padding:2px 6px; border-radius:4px; }
+  #toolClose:hover { background:#eef2f6; }
+  #toolTabs { display:flex; gap:2px; padding:0 12px; border-bottom:1px solid #e3e8ee; }
+  .ttab { border:none; background:transparent; color:#5f6b78; padding:7px 12px; font:13px "Microsoft YaHei",sans-serif;
+          border-bottom:2px solid transparent; cursor:default; }
+  .ttab:hover { color:#12263a; }
+  .ttab.on { color:#0a5aa8; border-bottom-color:#0a5aa8; font-weight:600; }
+  .tpanel { display:none; padding:12px 14px 14px; overflow:auto; }
+  .tpanel.on { display:block; }
+  .thint { color:#7c8899; font-size:12px; line-height:1.6; }
+  #scratchList { max-height:250px; overflow:auto; border:1px solid #e3e8ee; border-radius:6px; margin-bottom:8px; }
+  #scratchList:empty { display:none; }
+  .srow { display:flex; gap:8px; padding:5px 9px; border-bottom:1px solid #f0f3f6; font:13px/1.7 Consolas,"Courier New",monospace; }
+  .srow:last-child { border-bottom:none; }
+  .srow:hover { background:#f6f9fc; }
+  .srow .sidx { flex:none; width:24px; color:#8a97a5; }
+  .srow .sexp { flex:1; min-width:0; word-break:break-all; }
+  .srow .sres { flex:none; max-width:54%; text-align:right; word-break:break-all; color:#0a5aa8; }
+  .srow.bad .sres { color:#c0392b; }
+  #scratchIn { display:flex; gap:6px; }
+  #scratchEdit { flex:1; min-width:0; height:30px; padding:0 9px; border:1px solid #cdd7e2; border-radius:6px;
+                 font:13px Consolas,"Courier New",monospace; outline:none; }
+  #scratchEdit:focus { border-color:#0a5aa8; box-shadow:0 0 0 2px rgba(10,90,168,.14); }
+  #scratchGo, #batchGo, #cardCopy { flex:none; height:30px; padding:0 13px; border:none; border-radius:6px;
+                 background:#0a5aa8; color:#fff; font:13px "Microsoft YaHei",sans-serif; cursor:default; }
+  #scratchGo:hover, #batchGo:hover, #cardCopy:hover { background:#0b67c0; }
+  #scratchClear, #batchCopy, #batchToSheet { flex:none; height:30px; padding:0 11px; border:1px solid #cdd7e2; border-radius:6px;
+                 background:#f6f9fc; color:#12263a; font:13px "Microsoft YaHei",sans-serif; cursor:default; }
+  #scratchClear:hover, #batchCopy:hover, #batchToSheet:hover { background:#e9f0f8; }
+  .trow { margin-bottom:9px; }
+  .tlbl { display:block; color:#5f6b78; font-size:12px; margin-bottom:3px; }
+  #batchData { width:100%; box-sizing:border-box; height:96px; padding:7px 9px; border:1px solid #cdd7e2; border-radius:6px;
+               font:13px/1.6 Consolas,"Courier New",monospace; resize:vertical; outline:none; }
+  #batchData:focus { border-color:#0a5aa8; box-shadow:0 0 0 2px rgba(10,90,168,.14); }
+  #batchExpr { width:100%; box-sizing:border-box; height:30px; padding:0 9px; border:1px solid #cdd7e2; border-radius:6px;
+               font:13px Consolas,"Courier New",monospace; outline:none; }
+  #batchExpr:focus { border-color:#0a5aa8; box-shadow:0 0 0 2px rgba(10,90,168,.14); }
+  .tbtns { display:flex; gap:6px; align-items:center; }
+  #batchOut { max-height:180px; overflow:auto; border:1px solid #e3e8ee; border-radius:6px; margin-bottom:9px; }
+  #batchOut:empty { display:none; }
+  #cardPreview { margin-bottom:10px; text-align:center; }
+  #cstList { max-height:260px; overflow:auto; border:1px solid #e3e8ee; border-radius:6px; margin-bottom:9px; }
+  #cstList:empty { display:none; }
+  .crow { display:flex; gap:8px; align-items:center; padding:4px 9px; border-bottom:1px solid #f0f3f6;
+          font:13px/1.7 Consolas,"Courier New",monospace; }
+  .crow:last-child { border-bottom:none; }
+  .crow .cnm { flex:none; width:110px; color:#12263a; }
+  .crow .cval { flex:none; width:150px; height:24px; padding:0 6px; border:1px solid #cdd7e2; border-radius:4px;
+                font:13px Consolas,"Courier New",monospace; outline:none; }
+  .crow .cval:focus { border-color:#0a5aa8; box-shadow:0 0 0 2px rgba(10,90,168,.14); }
+  .crow .cdim { flex:none; width:92px; color:#7c8899; font-size:12px; }
+  .crow .cshow { flex:1; min-width:0; text-align:right; color:#0a5aa8; word-break:break-all; }
+  #cstSave, #cstReset { flex:none; height:30px; padding:0 13px; border-radius:6px; font:13px "Microsoft YaHei",sans-serif; cursor:default; }
+  #cstSave { border:none; background:#0a5aa8; color:#fff; }
+  #cstSave:hover { background:#0b67c0; }
+  #cstReset { border:1px solid #cdd7e2; background:#f6f9fc; color:#12263a; }
+  #cstReset:hover { background:#e9f0f8; }
 </style>
 </head>
 <body>
 <div id="topbar">
-  <span id="title" title="Excel 计算器 v5.34">表格</span>
+  <span id="title" title="Excel 计算器 v6.0">表格</span>
   <span id="status"></span>
   <button id="convBtn" type="button" title="单位换算（有限元常用单位）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h11"/><path d="M10.5 3l2.5 2.5-2.5 2.5"/><path d="M14 10.5H3"/><path d="M5.5 8L3 10.5 5.5 13"/></svg>
     <span>换算</span>
+  </button>
+  <button id="toolBtn" type="button" title="草稿纸 / 批量计算 / 卡片图">
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 2.2l4 4-7.6 7.6H2.2v-4z"/><path d="M8.2 3.8l4 4"/></svg>
+    <span>工具</span>
   </button>
   <button id="newBtn" type="button" title="新建空白表格（清空当前表格内容）">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5h6l4 4v9H3z"/><path d="M9 1.5v4h4"/></svg>
@@ -447,6 +521,65 @@
     <div id="askActs">
       <button id="askCancel" type="button">取消</button>
       <button id="askOk" type="button" class="pri">确定</button>
+    </div>
+  </div>
+</div>
+<div id="toolMask" role="dialog" aria-modal="true" aria-labelledby="toolTitle">
+  <div id="toolBox">
+    <div id="toolHead">
+      <h3 id="toolTitle">工具</h3>
+      <button id="toolClose" type="button" title="关闭 (Esc)">✕</button>
+    </div>
+    <div id="toolTabs">
+      <button type="button" class="ttab on" data-tab="scratch">草稿纸</button>
+      <button type="button" class="ttab" data-tab="batch">批量计算</button>
+      <button type="button" class="ttab" data-tab="card">卡片图</button>
+      <button type="button" class="ttab" data-tab="cst">常数</button>
+    </div>
+    <div class="tpanel on" id="tp-scratch">
+      <div id="scratchList"></div>
+      <div id="scratchIn">
+        <input id="scratchEdit" type="text" spellcheck="false" placeholder="输入算式后回车（例：3.5m+250mm，r1 引用第 1 行结果）">
+        <button id="scratchGo" type="button">计算</button>
+        <button id="scratchClear" type="button" title="清空草稿纸">清空</button>
+      </div>
+      <div class="thint">支持单位（3.5m+250mm、10kN*2m）、变量（a=3m）、def、solve/interp；点击某行可把算式放回输入框。内容自动保存。</div>
+    </div>
+    <div class="tpanel" id="tp-batch">
+      <div class="trow">
+        <label class="tlbl" for="batchData">数据（每行一条，多列用逗号 / 制表符分隔）</label>
+        <textarea id="batchData" spellcheck="false" placeholder="10,2&#10;20,3&#10;30,4"></textarea>
+      </div>
+      <div class="trow">
+        <label class="tlbl" for="batchExpr">算式（x 表示当前行的第一个数，多列用 x1、x2…）</label>
+        <input id="batchExpr" type="text" spellcheck="false" value="x1*x2">
+      </div>
+      <div class="trow tbtns">
+        <button id="batchGo" type="button">开始计算</button>
+        <span id="batchMsg" class="thint"></span>
+      </div>
+      <div id="batchOut"></div>
+      <div class="trow tbtns">
+        <button id="batchCopy" type="button">复制结果</button>
+        <button id="batchToSheet" type="button">写入表格（从当前选中格向下）</button>
+      </div>
+    </div>
+    <div class="tpanel" id="tp-cst">
+      <div id="cstList"></div>
+      <div class="trow tbtns">
+        <button id="cstSave" type="button">保存</button>
+        <button id="cstReset" type="button">恢复内置</button>
+        <span id="cstMsg" class="thint"></span>
+      </div>
+      <div class="thint">常数按 SI 基准单位存数值（g0 = 9.80665 m/s²、e_steel = 2.06e11 Pa）；量纲列 L/M/T 表示长度、质量、时间的幂次，改完点保存写入 constants.txt，立即生效，也可以用记事本直接编辑该文件。</div>
+    </div>
+    <div class="tpanel" id="tp-card">
+      <div id="cardPreview"></div>
+      <div class="trow tbtns">
+        <button id="cardCopy" type="button">复制为图片</button>
+        <span id="cardMsg" class="thint"></span>
+      </div>
+      <div class="thint">把草稿纸里最近 8 条算成功的结果排成一张卡片图，复制后可直接粘贴到微信 / 文档。</div>
     </div>
   </div>
 </div>
@@ -3422,6 +3555,13 @@
           '</div></div>' +
           '<div class="hp-scap"><b>1</b>在底栏输入算式，结果边输边出 <b>2</b>按 Enter 出结果并复制</div>' +
           '<div class="hp-cards" style="margin-top:8px">' + card('sqrt(16)', '4') + card('C(10,3)', '120') + card('(2+3)*1000', '5000') + card('1,234.56*2', '2469.12') + '</div>' +
+          '<div class="hp-cards" style="margin-top:8px">' +
+            card('3.5m+250mm', '3.75 m') + card('50mm^2*235MPa', '11.75 kN') + card('10kN*2m', '20 kJ') +
+            card('a=3m，然后 2a+1', '7 m') + card('def hole(a,b)=sqrt(a^2+b^2)', 'hole(3m,4m) = 5 m') +
+            card('solve(0.5*x*235=11.75, x)', '0.1') + card('interp(5.5, 5,10, 6,13)', '11.5') +
+            card('0x1F & 0x0F', '15') + card('hex(255)', '0xFF') + card('g0*100kg', '980.665 N') +
+          '</div>' +
+          '<div class="hp-note">v6.0 新增：算式里直接带<b>单位</b>（结果自动配 kN / MPa 等前缀，量纲不符会报错）；<b>a=3m</b> 存变量、<b>def f(x)=…</b> 定义函数（支持单位实参）、<b>solve(方程, x)</b> 求解、<b>interp</b> 查表插值；<b>0x / 0b / 0o</b> 字面量与 <b>&amp; | ~ &lt;&lt; &gt;&gt; xor()</b> 位运算；工程常数 <b>g0 rho_steel e_steel patm</b> 等；顶部<b>工具</b>按钮里有草稿纸（r1 引用上一行）、批量计算、卡片图、常数库。</div>' +
           '<div class="hp-note">运算符 <b>+ - * / ^ ( )</b> · 百分号 <b>%</b> · 阶乘 <b>!</b> · 常量 <b>pi e</b> · 科学计数 <b>1e3</b><br>函数 <b>sqrt cbrt hypot abs ln log log2 log10 exp floor ceil round mod pow min max atan2 gcd lcm C P</b><br>三角 <b>sin cos tan sinh cosh tanh asin acos atan asinh acosh atanh</b> 用弧度；<b>sind cosd tand asind acosd atand</b> 用角度（<b>sind(30)</b> = 0.5）；<b>deg(x)</b> 弧度转角度、<b>rad(x)</b> 角度转弧度；<b>30°</b> 也可直接写（<b>sin(30°)</b> = 0.5）<br><b>日期</b>：<b>今天+30天</b>、<b>2026-12-28 + 2月</b>（单位 天/周/月/年）、<b>2026-12-28 - 2026-12-01</b> = 27 天；也可写 明天/后天/昨天/前天<br><b>累计器 Σ</b>：点底栏 <b>Σ</b> 或按 <b>Ctrl+Enter</b> 把当前结果累加进去，右键「累计器 Σ」可复制 / 清空<br><b>结果格式</b>：右键 → 设置 → 结果格式（自动 / 分数 如 0.75→3/4 / 科学计数）<br><b>括号自动补齐</b>：输入 <b>(</b> 自动补上 <b>)</b>，回车时漏写的右括号也会自动补。<br><b>出错定位</b>：算式写错时结果行给出原因，输入框自动选中出问题的那一段。</div>';
       } else if (helpTab === 1) {
         var tabs = cats.map(function (c, i) {
@@ -4127,6 +4267,333 @@
     el.style.display = 'block';
     el.textContent = '加载失败：' + (e && e.message ? e.message : e);
   }
+})();
+</script>
+<script>
+/* ===== v6.0 工具面板：草稿纸 / 批量计算 / 卡片图 ===== */
+(function () {
+  var wv = (window.chrome && window.chrome.webview && window.chrome.webview.addEventListener) ? window.chrome.webview : null;
+  if (!wv) return;
+  var seq = 0, pending = {};
+  wv.addEventListener('message', function (ev) {
+    var m = ev && ev.data;
+    if (typeof m !== 'string' || m.indexOf('calcres|') !== 0) return;
+    var a = m.indexOf('|', 8), b = m.indexOf('|', a + 1);
+    if (a < 0 || b < 0) return;
+    var id = m.slice(8, a), fn = pending[id];
+    if (!fn) return;
+    delete pending[id];
+    fn(m.slice(a + 1, b) === '1', m.slice(b + 1));
+  });
+  var cstRows = [];
+  wv.addEventListener('message', function (ev) {
+    var m = ev && ev.data;
+    if (typeof m !== 'string' || m.indexOf('cst|') !== 0) return;
+    parseCst(m.slice(4));
+  });
+  function calc(expr) {
+    return new Promise(function (res) {
+      var id = 'c' + (++seq), done = false;
+      pending[id] = function (ok, text) { if (done) return; done = true; res({ ok: ok, text: text }); };
+      try { wv.postMessage('calc|' + id + '|' + String(expr)); }
+      catch (e) { done = true; delete pending[id]; res({ ok: false, text: '发送失败' }); return; }
+      setTimeout(function () { if (done) return; done = true; delete pending[id]; res({ ok: false, text: '超时' }); }, 8000);
+    });
+  }
+  function $(id) { return document.getElementById(id); }
+
+  var rows = [], batchOut = [], opened = false;
+  function loadRows() {
+    try { var s = localStorage.getItem('ec_scratch_v1'); if (s) rows = JSON.parse(s) || []; } catch (e) { rows = []; }
+    if (!(rows instanceof Array)) rows = [];
+  }
+  function saveRows() { try { localStorage.setItem('ec_scratch_v1', JSON.stringify(rows)); } catch (e) {} }
+
+  function rowEl(idx, text, res, bad) {
+    var d = document.createElement('div');
+    d.className = 'srow' + (bad ? ' bad' : '');
+    var a = document.createElement('span'); a.className = 'sidx'; a.textContent = String(idx + 1);
+    var b = document.createElement('span'); b.className = 'sexp'; b.textContent = text;
+    var c = document.createElement('span'); c.className = 'sres'; c.textContent = res;
+    d.appendChild(a); d.appendChild(b); d.appendChild(c);
+    return d;
+  }
+  function renderRows() {
+    var box = $('scratchList');
+    box.innerHTML = '';
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      var d = rowEl(i, r.expr, (r.ok ? '= ' : '') + r.text, !r.ok);
+      d.title = '点击把这条算式放回输入框';
+      (function (k) {
+        d.addEventListener('click', function () { $('scratchEdit').value = rows[k].expr; $('scratchEdit').focus(); });
+      })(i);
+      box.appendChild(d);
+    }
+    box.scrollTop = box.scrollHeight;
+    renderCardPreview();
+  }
+  function substRefs(expr) {
+    return expr.replace(/\br(\d+)\b/g, function (m0, n) {
+      var i = parseInt(n, 10) - 1;
+      if (i < 0 || i >= rows.length || !rows[i].ok) return m0;
+      return '(' + rows[i].text + ')';
+    });
+  }
+  function addScratch() {
+    var inp = $('scratchEdit'), expr = inp.value.trim();
+    if (!expr) { inp.focus(); return; }
+    calc(substRefs(expr)).then(function (r) {
+      rows.push({ expr: expr, text: r.text, ok: r.ok });
+      if (rows.length > 200) rows.shift();
+      saveRows(); renderRows();
+      inp.value = ''; inp.focus();
+    });
+  }
+
+  function renderBatchOut() {
+    var box = $('batchOut');
+    box.innerHTML = '';
+    for (var i = 0; i < batchOut.length && i < 300; i++) {
+      var r = batchOut[i];
+      box.appendChild(rowEl(i, r.input, (r.ok ? '= ' : '') + r.text, !r.ok));
+    }
+  }
+  function batchEval() {
+    var raw = $('batchData').value.replace(/\r/g, '').split('\n');
+    var tpl = $('batchExpr').value.trim();
+    var lines = [];
+    for (var i = 0; i < raw.length; i++) if (raw[i].trim()) lines.push(raw[i].trim());
+    if (!tpl) { $('batchMsg').textContent = '请先填算式'; return; }
+    if (!lines.length) { $('batchMsg').textContent = '请先填数据'; return; }
+    if (lines.length > 500) { lines = lines.slice(0, 500); }
+    batchOut = [];
+    var k = 0, t0 = Date.now();
+    $('batchMsg').textContent = '计算中… 0/' + lines.length;
+    (function step() {
+      if (k >= lines.length) {
+        renderBatchOut();
+        $('batchMsg').textContent = '共 ' + batchOut.length + ' 行，用时 ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s';
+        return;
+      }
+      var line = lines[k];
+      var toks = line.split(/[,\t; ]+/).filter(function (t) { return t !== ''; });
+      var e = tpl.replace(/x(\d+)/g, function (m0, n) {
+        var j = parseInt(n, 10) - 1;
+        return (j >= 0 && j < toks.length) ? toks[j] : m0;
+      });
+      e = e.replace(/\bx\b/g, toks[0] || '0');
+      calc(e).then(function (r) {
+        batchOut.push({ input: line, expr: e, text: r.text, ok: r.ok });
+        k++;
+        if (k % 10 === 0 || k === lines.length) $('batchMsg').textContent = '计算中… ' + k + '/' + lines.length;
+        step();
+      });
+    })();
+  }
+  function batchToSheet() {
+    if (!batchOut.length) { $('batchMsg').textContent = '还没有结果'; return; }
+    try {
+      if (!window.luckysheet || !luckysheet.getRange || !luckysheet.setCellValue) { $('batchMsg').textContent = '表格未就绪'; return; }
+      var rg = luckysheet.getRange();
+      if (!rg || !rg.length || !rg[0].row || !rg[0].column) { $('batchMsg').textContent = '请先在表格里选中起始单元格'; return; }
+      var r0 = rg[0].row[0], c0 = rg[0].column[0];
+      for (var i = 0; i < batchOut.length; i++) {
+        var t = String(batchOut[i].text).trim();
+        var num = parseFloat(t);
+        var isNum = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(t) && isFinite(num);
+        luckysheet.setCellValue(r0 + i, c0, isNum ? num : t);
+      }
+      $('batchMsg').textContent = '已写入 ' + batchOut.length + ' 行（第 ' + (r0 + 1) + ' 行起）';
+    } catch (e) { $('batchMsg').textContent = '写入失败：' + e.message; }
+  }
+  function batchCopy() {
+    if (!batchOut.length) { $('batchMsg').textContent = '还没有结果'; return; }
+    var txt = batchOut.map(function (r) { return r.text; }).join('\n');
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(function () { $('batchMsg').textContent = '已复制 ' + batchOut.length + ' 行结果'; },
+          function () { $('batchMsg').textContent = '剪贴板被拒绝，可先「写入表格」再复制'; });
+      } else { $('batchMsg').textContent = '剪贴板不可用'; }
+    } catch (e) { $('batchMsg').textContent = '复制失败：' + e.message; }
+  }
+
+  function cardList() {
+    var ok = [];
+    for (var i = 0; i < rows.length; i++) if (rows[i].ok) ok.push(rows[i]);
+    return ok.slice(-8);
+  }
+  function drawCard(list) {
+    var W = 720, pad = 26, lh = 30;
+    var h = pad * 2 + 74 + list.length * lh;
+    var cv = document.createElement('canvas');
+    cv.width = W; cv.height = h;
+    var g = cv.getContext('2d');
+    var grad = g.createLinearGradient(0, 0, W, h);
+    grad.addColorStop(0, '#0d2b45'); grad.addColorStop(1, '#123c63');
+    g.fillStyle = grad; g.fillRect(0, 0, W, h);
+    g.fillStyle = '#ffb547'; g.fillRect(0, 0, W, 5);
+    g.fillStyle = '#ffffff'; g.font = '600 20px "Microsoft YaHei","Segoe UI",sans-serif';
+    g.fillText('Excel 计算器 v6.0', pad, pad + 26);
+    g.fillStyle = '#9fc2e0'; g.font = '12px "Microsoft YaHei","Segoe UI",sans-serif';
+    g.fillText(new Date().toLocaleString('zh-CN'), pad, pad + 46);
+    var y = pad + 84;
+    for (var i = 0; i < list.length; i++) {
+      var ex = String(list[i].expr); if (ex.length > 34) ex = ex.slice(0, 33) + '…';
+      var t = String(list[i].text); if (t.length > 24) t = t.slice(0, 23) + '…';
+      g.fillStyle = '#cfe0ef'; g.font = '15px Consolas,"Courier New",monospace';
+      g.fillText(ex, pad, y);
+      g.fillStyle = '#ffd27f'; g.font = '600 16px Consolas,"Courier New",monospace';
+      g.textAlign = 'right'; g.fillText('= ' + t, W - pad, y); g.textAlign = 'left';
+      y += lh;
+    }
+    return cv;
+  }
+  function renderCardPreview() {
+    var box = $('cardPreview');
+    if (!box) return;
+    box.innerHTML = '';
+    var list = cardList();
+    if (!list.length) {
+      var d = document.createElement('div');
+      d.className = 'thint';
+      d.textContent = '草稿纸里还没有算成功的条目；先去「草稿纸」算几条，再回来生成卡片图。';
+      box.appendChild(d);
+      return;
+    }
+    try {
+      var img = new Image();
+      img.src = drawCard(list).toDataURL('image/png');
+      img.style.maxWidth = '100%';
+      img.style.borderRadius = '6px';
+      img.style.border = '1px solid #e3e8ee';
+      img.style.boxShadow = '0 2px 10px rgba(8,24,40,.12)';
+      box.appendChild(img);
+    } catch (e) { box.textContent = '预览失败：' + e.message; }
+  }
+  function copyCard() {
+    var list = cardList();
+    if (!list.length) { $('cardMsg').textContent = '草稿纸里还没有结果'; return; }
+    $('cardMsg').textContent = '正在生成图片…';
+    try {
+      var cv = drawCard(list);
+      if (cv.toBlob) {
+        cv.toBlob(function (blob) {
+          if (!blob) { $('cardMsg').textContent = '生成图片失败'; return; }
+          if (navigator.clipboard && window.ClipboardItem) {
+            navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).then(function () {
+              $('cardMsg').textContent = '已复制到剪贴板，可直接粘贴到微信 / 文档';
+            }, function () {
+              $('cardMsg').textContent = '系统拒绝了图片剪贴板，可在预览图上右键复制';
+            });
+          } else {
+            $('cardMsg').textContent = '当前环境不支持图片剪贴板，可在预览图上右键复制';
+          }
+        }, 'image/png');
+      } else { $('cardMsg').textContent = '当前环境不支持导出图片'; }
+    } catch (e) { $('cardMsg').textContent = '复制失败：' + e.message; }
+  }
+
+  function dimText(dl, dm, dt) {
+    var t = '';
+    if (dl) t += 'L' + dl + ' ';
+    if (dm) t += 'M' + dm + ' ';
+    if (dt) t += 'T' + dt + ' ';
+    return t ? t.replace(/ /g, '·').replace(/·$/, '') : '—';
+  }
+  function parseCst(text) {
+    cstRows = [];
+    var ls = text.split('\n');
+    for (var i = 0; i < ls.length; i++) {
+      var ln = ls[i];
+      if (!ln) continue;
+      var p1 = ln.indexOf('|'), p2 = ln.indexOf('|', p1 + 1);
+      if (p1 < 0 || p2 < 0) continue;
+      var nm = ln.slice(0, p1);
+      var q = ln.slice(p1 + 1, p2).split(',');
+      cstRows.push({ name: nm, v: q[0], dl: parseInt(q[1], 10) || 0, dm: parseInt(q[2], 10) || 0, dt: parseInt(q[3], 10) || 0, show: ln.slice(p2 + 1) });
+    }
+    renderCst();
+  }
+  function renderCst() {
+    var box = $('cstList');
+    box.innerHTML = '';
+    for (var i = 0; i < cstRows.length; i++) {
+      (function (idx) {
+        var r = cstRows[idx];
+        var d = document.createElement('div');
+        d.className = 'crow';
+        var nm = document.createElement('span'); nm.className = 'cnm'; nm.textContent = r.name;
+        var inp = document.createElement('input'); inp.className = 'cval'; inp.type = 'text'; inp.spellcheck = false;
+        inp.value = r.v; inp.title = 'SI 基准单位下的数值';
+        inp.addEventListener('input', function () { r.v = inp.value; });
+        var dm = document.createElement('span'); dm.className = 'cdim'; dm.textContent = dimText(r.dl, r.dm, r.dt);
+        var sh = document.createElement('span'); sh.className = 'cshow'; sh.textContent = r.show;
+        d.appendChild(nm); d.appendChild(inp); d.appendChild(dm); d.appendChild(sh);
+        box.appendChild(d);
+      })(i);
+    }
+  }
+  function cstSave(reset) {
+    var out = '';
+    if (!reset) {
+      for (var i = 0; i < cstRows.length; i++) {
+        var r = cstRows[i];
+        var v = String(r.v).trim();
+        if (!v || !isFinite(parseFloat(v))) { $('cstMsg').textContent = r.name + ' 的数值不合法'; return; }
+        out += r.name + '=' + v + ',' + r.dl + ',' + r.dm + ',' + r.dt + '\n';
+      }
+    }
+    try {
+      wv.postMessage('cst-save|' + out);
+      $('cstMsg').textContent = reset ? '已恢复内置常数' : '已保存，立即生效';
+      setTimeout(function () { wv.postMessage('cst-get'); }, 120);
+    } catch (e) { $('cstMsg').textContent = '保存失败：' + e.message; }
+  }
+  function switchTab(t) {
+    var tabs = document.querySelectorAll('.ttab'), i;
+    for (i = 0; i < tabs.length; i++) tabs[i].classList.toggle('on', tabs[i].getAttribute('data-tab') === t);
+    var ps = document.querySelectorAll('.tpanel');
+    for (i = 0; i < ps.length; i++) ps[i].classList.toggle('on', ps[i].id === 'tp-' + t);
+    if (t === 'card') renderCardPreview();
+    if (t === 'cst') { try { wv.postMessage('cst-get'); } catch (e) {} }
+  }
+  function openTool() {
+    $('toolMask').classList.add('on');
+    opened = true;
+    renderCardPreview();
+    setTimeout(function () { var e = $('scratchEdit'); if (e && $('tp-scratch').classList.contains('on')) e.focus(); }, 40);
+  }
+  function closeTool() { $('toolMask').classList.remove('on'); opened = false; }
+
+  loadRows();
+  renderRows();
+  $('toolBtn').addEventListener('click', openTool);
+  $('toolClose').addEventListener('click', closeTool);
+  $('toolMask').addEventListener('mousedown', function (e) { if (e.target === $('toolMask')) closeTool(); });
+  var tb = document.querySelectorAll('.ttab');
+  for (var i = 0; i < tb.length; i++) {
+    (function (el) { el.addEventListener('click', function () { switchTab(el.getAttribute('data-tab')); }); })(tb[i]);
+  }
+  $('scratchGo').addEventListener('click', addScratch);
+  $('scratchEdit').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); addScratch(); }
+  });
+  $('scratchClear').addEventListener('click', function () {
+    if (!rows.length) return;
+    rows = []; saveRows(); renderRows();
+    $('scratchEdit').focus();
+  });
+  $('batchGo').addEventListener('click', batchEval);
+  $('batchCopy').addEventListener('click', batchCopy);
+  $('batchToSheet').addEventListener('click', batchToSheet);
+  $('cardCopy').addEventListener('click', copyCard);
+  $('cstSave').addEventListener('click', function () { cstSave(false); });
+  $('cstReset').addEventListener('click', function () { cstSave(true); });
+  document.addEventListener('keydown', function (e) {
+    if (!opened) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeTool(); }
+  });
 })();
 </script>
 </body>
